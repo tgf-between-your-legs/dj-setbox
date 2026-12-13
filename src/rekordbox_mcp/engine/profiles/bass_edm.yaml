@@ -1,0 +1,17 @@
+name: bass_edm
+description: Bass house, trap, dubstep & melodic bass — fakeout-safe drop swaps, pre-drop vocal hooks, half-time aware
+edm_mode: true
+skill_level: beginner
+phrase_bars: 16
+tempo: {blend_max_pct: 4.5, blend_max_vocal_pct: 2.8, half_double_time: true}
+play: {target_sec: 78, min_sec: 48, max_sec: 125, min_solo_sec: 28, min_bars_after_landing: 16, max_runup_bars: 16}
+closer: {target_sec: 105, max_sec: 160, min_bars_after_landing: 24, fallback_bars: 48}
+blend: {overlap_long: 8, overlap_short: 4, vocal_stack_pct: 55, prefer_blend_bonus: 0.25}
+exit: {strength_ladder: [0.35, 0.22, 0.12, 0.0]}
+landing: {search_back: 6, search_fwd: 6, bass_weight: 2.2, keep_hint_ratio: 0.85, min_strength: 0.55, default_bar: 17}
+deck_aids: {safety_loops: true, safety_loop_bars: 4, pad_mode: abcd}
+order: {wave_period: 4, wave_amp: 0.18, anti_whipsaw: 1.8, transition_fit_weight: 1.8}
+techniques:
+  max_brakes: 2
+  dead_stop_min_rise_bpm: 14
+  allowed: [dropswap, fakeout, doubledrop, anthem, tease, bassswap, filter, echo, wash, roll, cut, brake, stop]

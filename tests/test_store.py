@@ -75,3 +75,33 @@ def test_default_paths_sit_next_to_the_checkout(monkeypatch):
     assert (root / "pyproject.toml").exists()
     assert st.default_path() == root / "data" / "engine.db"
     assert rbcore.Library().backup_dir == root / "backups"
+
+
+def test_custom_pads_and_transition_in_place_update(store):
+    store.set_custom_pad("10", "e", 172.062, 172.524, color="cyan", comment="WORD LOOP: 'girls'")
+    pads = store.custom_pads(["10"])["10"]
+    assert len(pads) == 1 and pads[0]["slot"] == "E" and pads[0]["loop_end_sec"] == 172.524
+
+    store.set_stem_intro_pref("20", "force_clean", strip_stems=["drums", "vocals"])
+    assert store.stem_intro_prefs()["20"]["strip_stems"] == ["drums", "vocals"]
+    store.set_stem_intro_pref("20", "auto")
+    assert "20" not in store.stem_intro_prefs()
+
+    pid = store.save_plan(
+        playlist_id="pl", name="wb", profile="festival_edm", params={}, summary={"cues": 2},
+        tracks=[
+            dict(pos=1, track_id="10", s=1, land=9, e=25, family="cut", technique="cut", overlap=0, play_sec=45, info={"title": "A"}),
+            dict(pos=2, track_id="20", s=1, land=17, e=33, family="cut", technique="cut", overlap=0, play_sec=45, info={"title": "B"}),
+        ],
+        cues=[
+            dict(track_id="10", bar=25, beat=1, color="red", comment="OUT DONE", role="out_done"),
+            dict(track_id="20", bar=1, beat=1, color="green", comment="IN START", role="in_start"),
+        ],
+    )
+    updated = store.update_plan_transition(pid, 1, a_e=29, b_s=2, b_land=18, family="cut", technique="wordloop", b_pickup_ms=-52)
+    assert updated["tracks"][0]["e"] == 29 and updated["tracks"][0]["technique"] == "wordloop"
+    assert updated["tracks"][1]["s"] == 2 and updated["tracks"][1]["land"] == 18
+
+    store.delete_custom_pad("10", "E")
+    assert store.custom_pads(["10"]) == {}
+

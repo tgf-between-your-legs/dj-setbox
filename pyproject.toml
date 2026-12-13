@@ -18,7 +18,7 @@ classifiers = [
 ]
 dependencies = [
     "fastmcp>=4.0.3",
-    "pyrekordbox>=0.4.4",
+    "pyrekordbox>=0.4.4,<0.5",
     "numpy>=1.26",
     "pyyaml>=6",
     "jsonschema>=4",
@@ -27,7 +27,27 @@ dependencies = [
 [project.optional-dependencies]
 web = ["fastapi>=0.110", "uvicorn>=0.29"]
 llm = ["anthropic>=0.40"]
-dev = ["pytest>=8", "httpx>=0.27", "fastapi>=0.110", "uvicorn>=0.29", "anthropic>=0.40"]
+audio = ["miniaudio>=1.60", "faster-whisper>=1.1", "pedalboard>=0.9", "python-stretch>=0.3", "soundfile>=0.12"]
+ml = [
+    "torch>=2.4",
+    "torchaudio>=2.4",
+    "audio-separator>=0.28",
+    "pedalboard>=0.9",
+    "python-stretch>=0.3",
+    "ctc-forced-aligner>=1.0",
+    "edm98>=0.1",
+    "muq>=0.1",
+    "pronouncing>=0.2",
+    "g2p-en>=2.1",
+    "soxr>=0.5",
+    "einops>=0.8",
+    "rotary-embedding-torch>=0.6",
+    "librosa>=0.10",
+    "soundfile>=0.12",
+    "scipy>=1.13",
+    "scikit-learn>=1.5",
+]
+dev = ["pytest>=8", "httpx>=0.27", "fastapi>=0.110", "uvicorn>=0.29", "anthropic>=0.40", "miniaudio>=1.60"]
 
 [project.urls]
 Homepage = "https://github.com/tgf-between-your-legs/dj-setbox"

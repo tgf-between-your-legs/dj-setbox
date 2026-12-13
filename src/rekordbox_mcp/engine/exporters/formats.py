@@ -10,8 +10,11 @@ from pathlib import PureWindowsPath, PurePosixPath
 
 from . import ExportSet, register
 
-RGB = {"pink": (255, 55, 111), "red": (230, 40, 40), "orange": (255, 140, 0), "yellow": (195, 175, 4),
-       "green": (40, 226, 20), "aqua": (16, 177, 118), "blue": (48, 90, 255), "purple": (170, 114, 255)}
+RGB = {"pink": (255, 55, 111), "magenta": (222, 68, 207), "red": (230, 40, 40), "orange": (255, 140, 0),
+       "yellow": (195, 175, 4), "gold": (225, 170, 0), "lime": (165, 225, 22), "green": (40, 226, 20),
+       "aqua": (16, 177, 118), "teal": (31, 163, 146), "cyan": (0, 224, 255), "sky": (80, 180, 255),
+       "blue": (48, 90, 255), "purple": (170, 114, 255), "violet": (170, 114, 255), "indigo": (100, 115, 255)}
+_HOT_SLOTS = "ABCDEFGHIJKLMNOP"
 
 
 def _slug(s: str) -> str:
@@ -43,11 +46,30 @@ def rekordbox_xml(s: ExportSet) -> tuple[str, bytes]:
     for i, t in enumerate(local, 1):
         el = ET.SubElement(coll, "TRACK", TrackID=str(i), Name=t.title, Artist=t.artist, TotalTime=str(int(t.length_sec)),
                            AverageBpm=f"{t.bpm:.2f}", Tonality=t.key or "", Location=_file_uri(t.location))
-        ET.SubElement(el, "TEMPO", Inizio=f"{t.first_beat_sec:.3f}", Bpm=f"{t.bpm:.2f}", Metro="4/4", Battito="1")
+        if t.tempos:
+            for seg in t.tempos:
+                ET.SubElement(el, "TEMPO", Inizio=f"{float(seg['sec']):.3f}", Bpm=f"{float(seg['bpm']):.2f}",
+                              Metro="4/4", Battito="1")
+        else:
+            ET.SubElement(el, "TEMPO", Inizio=f"{t.first_beat_sec:.3f}", Bpm=f"{t.bpm:.2f}", Metro="4/4", Battito="1")
         for c in t.cues:
-            r, g, b = RGB.get(c.color, (230, 40, 40))
-            ET.SubElement(el, "POSITION_MARK", Name=c.comment, Type="0", Start=f"{c.sec:.3f}", Num="-1",
-                          Red=str(r), Green=str(g), Blue=str(b))
+            r, g, b = RGB.get((c.color or "").lower(), (230, 40, 40))
+            is_loop = c.end_sec is not None and c.end_sec > c.sec
+            pm_type = "4" if is_loop else "0"
+            slot_num = str(_HOT_SLOTS.index(c.slot.upper())) if (c.slot and c.slot.upper() in _HOT_SLOTS) else "-1"
+            kinds_to_emit = []
+            if c.kind == "both":
+                kinds_to_emit = ["-1", slot_num] if slot_num != "-1" else ["-1"]
+            elif c.kind in ("hot", "hot_loop") and slot_num != "-1":
+                kinds_to_emit = [slot_num]
+            else:
+                kinds_to_emit = ["-1"]
+            for num_val in kinds_to_emit:
+                attrs = dict(Name=c.comment, Type=pm_type, Start=f"{c.sec:.3f}", Num=num_val,
+                             Red=str(r), Green=str(g), Blue=str(b))
+                if is_loop and c.end_sec is not None:
+                    attrs["End"] = f"{c.end_sec:.3f}"
+                ET.SubElement(el, "POSITION_MARK", **attrs)
     pls = ET.SubElement(root, "PLAYLISTS")
     node = ET.SubElement(pls, "NODE", Type="0", Name="ROOT", Count="1")
     pl = ET.SubElement(node, "NODE", Name=s.name, Type="1", KeyType="0", Entries=str(len(local)))

@@ -1,0 +1,17 @@
+name: progressive_edm
+description: Progressive & melodic house / trance — 16-32 bar harmonic blends, emotional key lifts, long journeys
+edm_mode: true
+skill_level: beginner
+phrase_bars: 16
+tempo: {blend_max_pct: 3.5, blend_max_vocal_pct: 2.4, half_double_time: false}
+play: {target_sec: 150, min_sec: 95, max_sec: 240, min_solo_sec: 45, min_bars_after_landing: 32, max_runup_bars: 32}
+closer: {target_sec: 195, max_sec: 300, min_bars_after_landing: 32, fallback_bars: 64}
+blend: {overlap_long: 16, overlap_short: 8, vocal_stack_pct: 55, prefer_blend_bonus: 1.2}
+exit: {strength_ladder: [0.3, 0.2, 0.1, 0.0]}
+landing: {search_back: 8, search_fwd: 8, bass_weight: 1.7, keep_hint_ratio: 0.85, min_strength: 0.55, default_bar: 33}
+deck_aids: {safety_loops: true, safety_loop_bars: 8, pad_mode: abcd}
+order: {wave_period: 5, wave_amp: 0.12, anti_whipsaw: 2.5, transition_fit_weight: 2.0}
+techniques:
+  max_brakes: 0
+  dead_stop_min_rise_bpm: 999
+  allowed: [tease, bassswap, vocalover, handoff, filter, anthem, wash, echo, dropswap, cut]

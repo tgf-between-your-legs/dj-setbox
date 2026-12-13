@@ -1,0 +1,52 @@
+# Festival / Big-Room Drop Set profile (Martin Garrix / Hardwell / Tiesto / Knock2 / Illenium style).
+# Tuned so a non-pro DJ sounds like a mainstage headliner: high-impact drop swaps, anthem breakdown
+# entries, pre-drop vocal hook protection, strict vocal-stretch discipline, generous solo breathing
+# room, wave-paced emotional arcs, and rookie-proof deck aids.
+name: festival_edm
+description: Festival & big-room drop sets — tension-transfer drop swaps, anthem builds, wave pacing & rookie-proof deck aids
+edm_mode: true
+skill_level: beginner
+phrase_bars: 16
+tempo:
+  blend_max_pct: 4.5          # percussive/instrumental blends stay tight
+  blend_max_vocal_pct: 2.8    # never warble/chipmunk sustained vocals
+  half_double_time: true      # 75 <-> 150 and 87 <-> 174 festival switchups
+play:
+  target_sec: 88
+  min_sec: 54
+  max_sec: 145
+  min_solo_sec: 32            # >=32s solo spotlight + calm hands-free prep time on every song
+  min_bars_after_landing: 16  # play at least one full 16-bar big-room drop!
+  max_runup_bars: 24          # allow 4/8/16/24-bar breakdown or riser run-ups into drops
+closer:
+  target_sec: 120
+  max_sec: 185
+  min_bars_after_landing: 32
+  fallback_bars: 64
+blend:
+  overlap_long: 16
+  overlap_short: 8
+  vocal_stack_pct: 60
+  prefer_blend_bonus: 0.45
+exit:
+  strength_ladder: [0.35, 0.22, 0.12, 0.0]
+landing:
+  search_back: 8
+  search_fwd: 8
+  bass_weight: 2.1            # prioritise punchy festival kick+sub drops over soft verses
+  keep_hint_ratio: 0.85
+  min_strength: 0.55
+  default_bar: 17
+deck_aids:
+  safety_loops: false         # manual Pad D safety loop only (never hijack playback with ActiveLoop=1)
+  safety_loop_bars: 4
+  pad_mode: abcd              # A=MIX IN (green), B=DROP (magenta), C=MIX OUT (red), D=SAFETY LOOP (orange)
+order:
+  wave_period: 4              # 4-track emotional waves: Groove -> Singalong -> Peak Drop -> Breather
+  wave_amp: 0.16
+  anti_whipsaw: 2.2           # smooth BPM momentum, no jarring up/down whipsaws
+  transition_fit_weight: 1.8  # pair tracks whose outs/risers naturally lock into the next track's in/drop
+techniques:
+  max_brakes: 2
+  dead_stop_min_rise_bpm: 12
+  allowed: [dropswap, fakeout, anthem, tease, bassswap, vocalover, handoff, filter, echo, wash, cut, brake, stop, roll]

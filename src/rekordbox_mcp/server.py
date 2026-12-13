@@ -179,9 +179,58 @@ def get_bar_map(track_id: str, include_bars: bool = True) -> dict[str, Any]:
 
 @mcp.tool
 def plan_transition(from_track_id: str, to_track_id: str, overlap_bars: Optional[int] = None,
-                    top: int = 3) -> dict[str, Any]:
-    """Plan the mix from track A into track B using bar maps (bass, vocals, phrases), tempo gap and key. Within ~6% tempo it plans a beatmatched blend (A window, B in-point, bass-swap bar, cut, where B lands); wider gaps get an echo-out/cut on a phrase. Returns ranked plans with the reasons and ready-to-write memory cues (green IN/NEXT, red SWAP/CUT). Read-only: write the cues with set_memory_cue."""
-    return public(barmap.plan_transition(_fresh(), from_track_id, to_track_id, overlap_bars, top))
+                    top: int = 3, profile: str = "festival_edm") -> dict[str, Any]:
+    """Plan the transition from track A into track B using the tension-aware EDM planner (`festival_edm` by default): analyses 150 fps kick punch, risers, breakdowns, pre-drop vocal hooks, groove feel, and Camelot harmony to return ranked transitions with ready-to-write cues and beginner knob-clock deck steps."""
+    from .engine import features as _F, planner as _P, profiles as _prof, techniques as _tech
+    from .engine.features import find_drops
+    l = _fresh()
+    prof = _prof.load(profile)
+    if overlap_bars:
+        prof = {**prof, "blend": {**prof["blend"], "overlap_long": int(overlap_bars), "overlap_short": int(overlap_bars)}}
+    fa = _F.extract(l, l.content(from_track_id))
+    fb = _F.extract(l, l.content(to_track_id))
+    la_cands = [d["bar"] for d in find_drops(fa, top=3)] or [_P.first_land(fa, prof["landing"]["default_bar"], edm_mode=bool(prof.get("edm_mode")))]
+    lb_cands = [d["bar"] for d in find_drops(fb, top=4)] or [_P.first_land(fb, prof["landing"]["default_bar"], edm_mode=bool(prof.get("edm_mode")))]
+    ranked = []
+    for La in la_cands[:2]:
+        for Lb in lb_cands[:3]:
+            sub = _P.plan([fa, fb], _P.PlanInputs(order=[fa.id, fb.id], landings={fa.id: La, fb.id: Lb}), prof)
+            tx = sub["transitions"][0]
+            steps = _tech.deck_steps(tx["technique"], tx["family"], tx["overlap"] or 8, fa.title, fb.title,
+                                     tx["out_start"], tx["out_done"], tx["b_in"], tx["b_land"], fa.bpm, fb.bpm,
+                                     has_safety_loop=bool((prof.get("deck_aids") or {}).get("safety_loops")))
+            cues_with_sec = []
+            for q in sub["cues"]:
+                tf = fa if q["track_id"] == fa.id else fb
+                sec = tf.time_at(q["bar"], q["beat"], q.get("offset_ms", 0))
+                cues_with_sec.append({**q, "sec": round(sec, 3) if sec is not None else None,
+                                      "time": rbcore._fmt_time(sec) if sec is not None else "end"})
+            ranked.append({"cost": tx["cost"], "score": round(100.0 - 12.0 * tx["cost"], 1), "style": tx["family"],
+                           "technique": tx["technique"], "archetype": tx.get("archetype"),
+                           "overlap_bars": tx["overlap"], "a_land_bar": La, "a_out_start_bar": tx["out_start"],
+                           "a_cut_bar": tx["out_done"], "b_in_bar": tx["b_in"], "b_landing_bar": tx["b_land"],
+                           "b_pickup_ms": tx.get("b_pickup_ms", 0), "note": tx["note"], "tempo_note": tx["tempo"],
+                           "deck_steps": steps, "cues": cues_with_sec})
+    ranked.sort(key=lambda r: r["cost"])
+    picked: list[dict] = []
+    for r in ranked:
+        if all(abs(r["a_cut_bar"] - q["a_cut_bar"]) >= 4 or abs(r["b_landing_bar"] - q["b_landing_bar"]) >= 4 for q in picked):
+            picked.append(r)
+        if len(picked) >= top:
+            break
+    gap = _P.tempo_gap(fa.bpm, fb.bpm, prof["tempo"]["half_double_time"]) * 100.0
+    _, kreason = rbcore.key_compatibility(fa.key, fb.key)
+    return public({
+        "profile": profile,
+        "a": {"id": fa.id, "title": fa.title, "bpm": fa.bpm, "key": fa.key, "camelot": fa.camelot,
+              "groove": fa.groove_type, "bars": fa.n_bars},
+        "b": {"id": fb.id, "title": fb.title, "bpm": fb.bpm, "key": fb.key, "camelot": fb.camelot,
+              "groove": fb.groove_type, "bars": fb.n_bars},
+        "tempo_gap_pct": round(gap, 1), "key_match": kreason,
+        "style": picked[0]["style"] if picked else "cut",
+        "plans": picked,
+        "warnings": fa.warnings + fb.warnings,
+    })
 
 
 @mcp.tool

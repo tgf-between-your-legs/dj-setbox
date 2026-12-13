@@ -112,27 +112,41 @@ def camelot(key_name: Optional[str]) -> Optional[str]:
     return _CAMELOT.get(key_name.strip())
 
 
-def key_compatibility(a: Optional[str], b: Optional[str]) -> tuple[int, str]:
-    """Return (score 0..3, reason) for mixing key a into key b (Camelot rules)."""
-    ca, cb = camelot(a), camelot(b)
+def camelot_relation(ca: Optional[str], cb: Optional[str]) -> dict[str, Any]:
+    """Detailed harmonic storytelling relationship for mixing Camelot key `ca` into `cb`."""
     if not ca or not cb:
-        return 0, "unknown key"
+        return {"score": 0, "move": "unknown", "energy_delta": 0.0, "blend_safe": True, "reason": "unknown key"}
     na, la = int(ca[:-1]), ca[-1]
     nb, lb = int(cb[:-1]), cb[-1]
-    if ca == cb:
-        return 3, "same key"
     diff = (nb - na) % 12
-    if la == lb and diff in (1, 11):
-        return 3, "adjacent on wheel (+1/-1)"
+    if ca == cb:
+        return {"score": 3, "move": "same", "energy_delta": 0.0, "blend_safe": True, "reason": "same key"}
+    if la == lb and diff == 1:
+        return {"score": 3, "move": "fifth_up", "energy_delta": 0.15, "blend_safe": True,
+                "reason": "adjacent on wheel (+1/-1)"}
+    if la == lb and diff == 11:
+        return {"score": 3, "move": "fifth_down", "energy_delta": -0.1, "blend_safe": True,
+                "reason": "adjacent on wheel (+1/-1)"}
     if la != lb and diff == 0:
-        return 3, "relative major/minor"
+        lift = lb == "B"
+        return {"score": 3, "move": "relative_major_lift" if lift else "relative_minor_darken",
+                "energy_delta": 0.25 if lift else -0.1, "blend_safe": True, "reason": "relative major/minor"}
     if la == lb and diff == 2:
-        return 2, "+2 energy boost"
+        return {"score": 2, "move": "energy_boost_plus2", "energy_delta": 0.45, "blend_safe": False,
+                "reason": "+2 energy boost"}
     if la != lb and diff in (1, 11):
-        return 1, "diagonal (+1 with mode change)"
+        return {"score": 1, "move": "diagonal", "energy_delta": 0.15 if lb == "B" else -0.05, "blend_safe": False,
+                "reason": "diagonal (+1 with mode change)"}
     if la == lb and diff == 7:
-        return 1, "perfect fifth-ish (+7), use with care"
-    return 0, "clash"
+        return {"score": 1, "move": "semitone_surge_plus7", "energy_delta": 0.55, "blend_safe": False,
+                "reason": "perfect fifth-ish (+7), use with care"}
+    return {"score": 0, "move": "clash", "energy_delta": -0.2, "blend_safe": False, "reason": "clash"}
+
+
+def key_compatibility(a: Optional[str], b: Optional[str]) -> tuple[int, str]:
+    """Return (score 0..3, reason) for mixing key a into key b (Camelot rules)."""
+    rel = camelot_relation(camelot(a), camelot(b))
+    return int(rel["score"]), str(rel["reason"])
 
 
 def slot_to_kind(slot: str | int) -> int:
@@ -333,6 +347,7 @@ class Library:
                 "position_sec": q.InMsec / 1000.0,
                 "position": _fmt_time(q.InMsec / 1000.0),
                 "loop_end_sec": q.OutMsec / 1000.0 if q.OutMsec and q.OutMsec > 0 else None,
+                "active_loop": bool(q.ActiveLoop),
                 "comment": q.Comment,
                 "color": _color_name_for_cue(q),
                 "created": str(q.created_at)[:19],
@@ -612,7 +627,8 @@ class Library:
         db.commit(autoinc=False)
 
     def _make_cue(self, c: tables.DjmdContent, kind: int, in_ms: int, out_ms: int, color_val: int,
-                  color_idx: int, comment: Optional[str], now: _dt.datetime) -> tables.DjmdCue:
+                  color_idx: int, comment: Optional[str], now: _dt.datetime,
+                  active_loop: int = 0) -> tables.DjmdCue:
         db = self.db
         return tables.DjmdCue.create(
             ID=str(db.generate_unused_id(tables.DjmdCue, is_28_bit=False)),
@@ -620,7 +636,7 @@ class Library:
             InMsec=in_ms, InFrame=int(in_ms * 150 / 1000), InMpegFrame=0, InMpegAbs=0,
             OutMsec=out_ms, OutFrame=int(out_ms * 150 / 1000) if out_ms > 0 else 0,
             OutMpegFrame=0, OutMpegAbs=0,
-            Kind=kind, Color=color_val, ColorTableIndex=color_idx, ActiveLoop=0,
+            Kind=kind, Color=color_val, ColorTableIndex=color_idx, ActiveLoop=int(bool(active_loop)),
             Comment=comment or "", BeatLoopSize=0, CueMicrosec=0,
             UUID=str(uuid.uuid4()), rb_data_status=256, rb_local_data_status=0,
             rb_local_deleted=0, rb_local_synced=0, created_at=now, updated_at=now,
@@ -641,17 +657,21 @@ class Library:
         return str(dst)
 
     def write_cues(self, adds: list[dict], delete_ids: list[str], label: str = "batch") -> dict:
-        """Batch memory-cue write: one guard, one PROTECTED backup, one commit.
+        """Batch cue write: one guard, one PROTECTED backup, one commit.
 
-        adds: [{track_id, bar, beat?, color, comment}] or with position_sec instead of bar.
-        Only coloured memory cues are accepted: rekordbox draws uncoloured memory cues red,
-        which makes them indistinguishable from OUT markers.
-        delete_ids: djmdCue IDs to remove (the caller decides which are safe to delete).
+        Supports coloured memory cues, memory loops (including `active_loop=True` safety loops),
+        and ledger-managed hot cues/loops (`slot='A'..'P'`), while strictly refusing uncoloured
+        cues or overwriting foreign hot-cue slots.
         """
         for a in adds:
             col = (a.get("color") or "").strip().lower()
-            if col not in MEMORY_COLORS:
-                raise ValueError(f"refusing memory cue without a valid colour ({a!r}); rekordbox shows those as red")
+            if a.get("slot"):
+                slot_to_kind(str(a["slot"]))
+                if col not in HOTCUE_COLORS:
+                    raise ValueError(f"refusing hot cue without a valid colour ({a!r}); accepted: {list(HOTCUE_COLORS)}")
+            else:
+                if col not in MEMORY_COLORS:
+                    raise ValueError(f"refusing memory cue without a valid colour ({a!r}); rekordbox shows those as red")
         if not adds and not delete_ids:
             return {"ok": True, "backup": None, "created": [], "deleted": []}
         self._guard_write()
@@ -674,25 +694,55 @@ class Library:
             tid = str(a["track_id"])
             c = touched.get(tid) or self.content(tid)
             touched[tid] = c
+            need_grid = a.get("position_sec") is None or (a.get("loop_bars") is not None and a.get("loop_end_sec") is None)
+            if need_grid and tid not in grids:
+                g = self.analysis(c)["grid"]
+                if g is None:
+                    raise ValueError(f"track {tid} has no beat grid")
+                grids[tid] = g
             if a.get("position_sec") is not None:
                 pos = float(a["position_sec"])
             else:
-                if tid not in grids:
-                    g = self.analysis(c)["grid"]
-                    if g is None:
-                        raise ValueError(f"track {tid} has no beat grid")
-                    grids[tid] = g
                 pos = self.time_at_bar(grids[tid], float(a["bar"]), int(a.get("beat", 1)))
+                pos = max(0.0, pos + float(a.get("offset_ms") or 0) / 1000.0)
             if pos < 0 or (c.Length and pos > c.Length + 1):
                 raise ValueError(f"cue at {pos:.2f}s is outside track {tid} (length {c.Length}s)")
             in_ms = int(round(pos * 1000))
-            q = self._make_cue(c, KIND_MEMORY, in_ms, -1, MEMORY_COLORS.index(a["color"].strip().lower()), 0,
-                               a.get("comment"), now)
+
+            out_ms = -1
+            if a.get("loop_end_sec") is not None:
+                out_ms = int(round(float(a["loop_end_sec"]) * 1000))
+            elif a.get("loop_bars") is not None:
+                base_bar = float(a["bar"]) if a.get("bar") is not None else self.bar_at(grids[tid], pos)
+                end_sec = self.time_at_bar(grids[tid], base_bar + float(a["loop_bars"]), int(a.get("beat", 1)))
+                if c.Length:
+                    end_sec = min(float(c.Length), end_sec)
+                if end_sec > pos + 0.05:
+                    out_ms = int(round(end_sec * 1000))
+
+            col = a["color"].strip().lower()
+            slot = a.get("slot")
+            active_loop = int(bool(a.get("active_loop")) and out_ms > in_ms and not slot)
+            if slot:
+                kind = slot_to_kind(str(slot))
+                occupant = db.get_cue(ContentID=c.ID, Kind=kind).first()
+                if occupant is not None:
+                    raise ValueError(f"refusing to overwrite existing hot cue in slot {slot} on track {tid}")
+                color_val, color_idx = -1, HOTCUE_COLORS[col]
+            else:
+                kind = KIND_MEMORY_LOOP if out_ms > in_ms else KIND_MEMORY
+                color_val, color_idx = MEMORY_COLORS.index(col), 0
+
+            q = self._make_cue(c, kind, in_ms, out_ms, color_val, color_idx, a.get("comment"), now,
+                               active_loop=active_loop)
             db.add(q)
             db.flush()
             new_cues.append(q)
-            created.append({"cue_id": str(q.ID), "track_id": tid, "position_ms": in_ms,
-                            "color": a["color"].strip().lower(), "comment": a.get("comment") or ""})
+            created.append({
+                "cue_id": str(q.ID), "track_id": tid, "position_ms": in_ms, "out_ms": out_ms,
+                "kind": kind, "slot": str(slot).upper() if slot else None, "active_loop": active_loop,
+                "color": col, "comment": a.get("comment") or "",
+            })
         for c in touched.values():
             self._sync_content_cue(c, now)
         self._commit(new_cues)

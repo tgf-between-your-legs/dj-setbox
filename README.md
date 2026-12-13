@@ -47,7 +47,7 @@ that rekordbox runs on (on Windows, a Windows Python, not WSL).
 git clone https://github.com/tgf-between-your-legs/dj-setbox
 cd dj-setbox
 py -3.13 -m venv .venv
-.venv\Scripts\python -m pip install -e ".[web,llm,dev]"
+.venv\Scripts\python -m pip install -e ".[web,llm,audio,dev]"
 ```
 
 Register with Claude Code:
@@ -72,6 +72,7 @@ Other entry points: `rbmcp --help` (CLI), `setbox-web` (http://127.0.0.1:8765).
 | `REKORDBOX_DB_PATH` | rekordbox's own | open a different `master.db` (for example a copy) |
 | `REKORDBOX_BACKUP_DIR` | `./backups` | where pre-write backups go |
 | `RBMCP_ENGINE_DB` | `./data/engine.db` | the engine's own store |
+| `RBMCP_MEDIA_DIR` | `D:/dj-setbox` (if `D:` exists) | model weights, 4-stem FLAC caches, previews, and Option C stem edits |
 | `RBMCP_PROFILES` | — | extra folder(s) of genre profile YAML |
 | `ANTHROPIC_API_KEY` | — | only for the optional language features |
 | `RBMCP_MODEL_BULK` / `_STRUCTURE` / `_CRITIQUE` | Haiku / Sonnet / Opus 5.5 | override the model per job |
@@ -100,9 +101,9 @@ The engine tools, grouped by phase:
 
 | Phase | Tools |
 |---|---|
-| 1 track memory and planner | `analyze_track`, `check_grid`, `find_drops`, `set_landing`, `set_exit`, `set_grid_fix`, `pin_transition`, `score_transition`, `plan_set`, `list_plans`, `diff_plan`, `apply_plan`, `render_run_sheet`, `import_seed` |
+| 1 track memory, neural discovery & planner | `analyze_track`, `deep_analyze`, `ml_status`, `inspect_track_overlay`, `inspect_transition_overlay`, `investigate_track`, `check_grid`, `find_drops`, `set_landing`, `set_entry`, `set_exit`, `set_grid_fix`, `pin_transition`, `score_transition`, `plan_set`, `list_plans`, `diff_plan`, `apply_plan`, `render_run_sheet`, `preview_transition`, `render_set_mix`, `render_stem_edits`, `import_seed` |
 | 2 audition | `audition_queue`, `stage_audition`, `collect_ratings`, `import_ratings` |
-| 3 optimizer | `optimize_set`, `parse_constraints`, `list_profiles` |
+| 3 optimizer | `optimize_set`, `parse_constraints`, `list_profiles` (`festival_edm`, `progressive_edm`, `bass_edm`, `house`, `dnb`, `trap`, `kpop`) |
 | 4 learning | `train_model`, `import_tracklist`, `critique_plan` |
 | 5 export | `export_plan` |
 

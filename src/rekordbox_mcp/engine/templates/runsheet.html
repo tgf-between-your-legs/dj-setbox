@@ -95,6 +95,10 @@ h2 { font-size: 18px; }
 .rate button[aria-pressed="true"].yes { border-color: var(--g); color: var(--g); font-weight: 600; }
 .rate button[aria-pressed="true"].no { border-color: var(--r); color: var(--r); font-weight: 600; }
 .flags { margin: 0; padding-left: 18px; font-size: 13px; color: var(--r); }
+.wf { width: 100%; max-width: 620px; height: auto; border: 1.5px solid var(--line); border-radius: 6px; background: var(--bg); display: block; }
+.steps-box { font-size: 13px; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 6px; }
+.steps-box summary { cursor: pointer; font-weight: 600; color: var(--ink); }
+.steps-box ol { margin: 6px 0 0; padding-left: 20px; display: grid; gap: 3px; }
 @media (max-width: 680px) {
   .tx { grid-template-columns: 1fr; gap: 8px; }
   .num { display: flex; align-items: baseline; gap: 8px; } .num small { margin: 0; }

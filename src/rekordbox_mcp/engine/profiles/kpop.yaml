@@ -2,15 +2,20 @@
 # planned with: every track lands on its hook and leaves after it (~1:00-1:30 each).
 name: kpop
 description: K-pop and club pop, short play (hook to hook), 8-bar phrasing
+edm_mode: false
+skill_level: intermediate
 phrase_bars: 8
 tempo:
   blend_max_pct: 6.5        # wider gaps cut instead of blend
+  blend_max_vocal_pct: 6.5  # overridden tighter in EDM profiles so vocals never warble
   half_double_time: false   # treat 87 -> 174 as a 100% jump, not a match
 play:
   target_sec: 72
   min_sec: 50
   max_sec: 92
+  min_solo_sec: 0
   min_bars_after_landing: 16
+  max_runup_bars: 0
 closer:
   target_sec: 85
   max_sec: 100
@@ -30,6 +35,15 @@ landing:
   keep_hint_ratio: 0.85
   min_strength: 0.6
   default_bar: 9
+deck_aids:
+  safety_loops: false
+  safety_loop_bars: 4
+  pad_mode: none            # none | abcd
+order:
+  wave_period: 0            # >0 enables mini-arc energy waves (Build -> Anthem -> Peak -> Breather)
+  wave_amp: 0.0
+  anti_whipsaw: 0.0
+  transition_fit_weight: 0.0
 techniques:
   max_brakes: 2
   dead_stop_min_rise_bpm: 15   # one dead stop, on the biggest tempo rise that cuts

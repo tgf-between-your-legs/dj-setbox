@@ -157,6 +157,50 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE pair_pin ADD COLUMN strict INTEGER NOT NULL DEFAULT 1;
     """,
+    # 5: deep audio/lyric cache, entry pins, and deck-aid cue metadata (safety loops, hot pads, ms pickup offsets)
+    """
+    CREATE TABLE track_deep (
+        track_id TEXT PRIMARY KEY,
+        source_key TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        computed_at TEXT NOT NULL,
+        data TEXT NOT NULL
+    );
+    CREATE TABLE entry_pin (
+        track_id TEXT PRIMARY KEY,
+        bar REAL NOT NULL,
+        note TEXT,
+        updated_at TEXT NOT NULL
+    );
+    ALTER TABLE plan_cue ADD COLUMN slot TEXT;
+    ALTER TABLE plan_cue ADD COLUMN loop_bars REAL;
+    ALTER TABLE plan_cue ADD COLUMN active_loop INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE plan_cue ADD COLUMN offset_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE cue_ledger ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE cue_ledger ADD COLUMN slot TEXT;
+    ALTER TABLE cue_ledger ADD COLUMN out_ms INTEGER NOT NULL DEFAULT -1;
+    ALTER TABLE cue_ledger ADD COLUMN active_loop INTEGER NOT NULL DEFAULT 0;
+    """,
+    # 6: board-first custom hot cues / saved word-loops and per-track stem-clean intro overrides
+    """
+    CREATE TABLE custom_pad (
+        track_id TEXT NOT NULL,
+        slot TEXT NOT NULL,
+        position_sec REAL NOT NULL,
+        loop_end_sec REAL,
+        color TEXT NOT NULL DEFAULT 'cyan',
+        comment TEXT NOT NULL DEFAULT '',
+        role TEXT NOT NULL DEFAULT 'custom_pad',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (track_id, slot)
+    );
+    CREATE TABLE stem_intro_pref (
+        track_id TEXT PRIMARY KEY,
+        mode TEXT NOT NULL DEFAULT 'auto',       -- auto | force_clean | original
+        strip_stems TEXT NOT NULL DEFAULT '["drums","bass"]',
+        updated_at TEXT NOT NULL
+    );
+    """,
 ]
 
 
@@ -264,6 +308,16 @@ class Store:
             c.execute("INSERT OR REPLACE INTO track_analysis VALUES (?,?,?,?,?)",
                       (str(track_id), source_key, version, now(), json.dumps(data, separators=(",", ":"))))
 
+    def get_deep(self, track_id: str, source_key: str, version: int) -> Optional[dict]:
+        r = self.q1("SELECT data FROM track_deep WHERE track_id=? AND source_key=? AND version=?",
+                    (str(track_id), source_key, version))
+        return json.loads(r["data"]) if r else None
+
+    def put_deep(self, track_id: str, source_key: str, version: int, data: dict) -> None:
+        with self.tx() as c:
+            c.execute("INSERT OR REPLACE INTO track_deep VALUES (?,?,?,?,?)",
+                      (str(track_id), source_key, version, now(), json.dumps(data, separators=(",", ":"))))
+
     # ------------------------------------------------------------------ per-track facts
     def set_name(self, track_id: str, title: Optional[str], artist: Optional[str], source: str = "manual") -> None:
         with self.tx() as c:
@@ -293,6 +347,17 @@ class Store:
     def exit_pins(self) -> dict[str, int]:
         return {r["track_id"]: r["bar"] for r in self.q("SELECT * FROM exit_pin")}
 
+    def set_entry_pin(self, track_id: str, bar: Optional[float], note: Optional[str] = None) -> None:
+        with self.tx() as c:
+            if bar is None:
+                c.execute("DELETE FROM entry_pin WHERE track_id=?", (str(track_id),))
+            else:
+                c.execute("INSERT OR REPLACE INTO entry_pin VALUES (?,?,?,?)",
+                          (str(track_id), float(bar), note, now()))
+
+    def entry_pins(self) -> dict[str, float]:
+        return {r["track_id"]: float(r["bar"]) for r in self.q("SELECT * FROM entry_pin")}
+
     def set_grid_fix(self, track_id: str, beat_offset: int, note: Optional[str] = None) -> None:
         with self.tx() as c:
             if beat_offset == 0:
@@ -315,6 +380,118 @@ class Store:
     def pair_pins(self) -> dict[tuple[str, str], dict]:
         return {(r["a_id"], r["b_id"]): r for r in self.q("SELECT * FROM pair_pin")}
 
+    def set_custom_pad(self, track_id: str, slot: str, position_sec: float, loop_end_sec: Optional[float] = None,
+                       color: str = "cyan", comment: str = "", role: str = "custom_pad") -> None:
+        sl = str(slot).strip().upper()
+        if not sl or len(sl) != 1 or sl not in "ABCDEFGHIJKLMNOP":
+            raise ValueError(f"invalid hot cue slot: {slot!r}")
+        with self.tx() as c:
+            c.execute("INSERT OR REPLACE INTO custom_pad VALUES (?,?,?,?,?,?,?,?)",
+                      (str(track_id), sl, round(float(position_sec), 3),
+                       round(float(loop_end_sec), 3) if loop_end_sec is not None else None,
+                       str(color).lower(), str(comment), str(role), now()))
+
+    def delete_custom_pad(self, track_id: str, slot: Optional[str] = None) -> None:
+        with self.tx() as c:
+            if slot is None:
+                c.execute("DELETE FROM custom_pad WHERE track_id=?", (str(track_id),))
+            else:
+                c.execute("DELETE FROM custom_pad WHERE track_id=? AND slot=?", (str(track_id), str(slot).strip().upper()))
+
+    def custom_pads(self, track_ids: Optional[Iterable[str]] = None) -> dict[str, list[dict]]:
+        if track_ids is not None:
+            ids = [str(t) for t in track_ids]
+            if not ids:
+                return {}
+            rows = self.q(f"SELECT * FROM custom_pad WHERE track_id IN ({','.join('?' * len(ids))}) ORDER BY slot", ids)
+        else:
+            rows = self.q("SELECT * FROM custom_pad ORDER BY track_id, slot")
+        out: dict[str, list[dict]] = {}
+        for r in rows:
+            out.setdefault(r["track_id"], []).append(r)
+        return out
+
+    def set_stem_intro_pref(self, track_id: str, mode: str = "auto",
+                            strip_stems: Iterable[str] = ("drums", "bass")) -> None:
+        if mode not in ("auto", "force_clean", "original"):
+            raise ValueError("mode must be auto | force_clean | original")
+        with self.tx() as c:
+            if mode == "auto":
+                c.execute("DELETE FROM stem_intro_pref WHERE track_id=?", (str(track_id),))
+            else:
+                c.execute("INSERT OR REPLACE INTO stem_intro_pref VALUES (?,?,?,?)",
+                          (str(track_id), mode, json.dumps(list(strip_stems)), now()))
+
+    def stem_intro_prefs(self) -> dict[str, dict]:
+        out = {}
+        for r in self.q("SELECT * FROM stem_intro_pref"):
+            r["strip_stems"] = json.loads(r["strip_stems"] or '["drums","bass"]')
+            out[r["track_id"]] = r
+        return out
+
+    def update_plan_transition(
+        self, plan_id: int, pos: int, *,
+        a_e: Optional[int] = None, b_s: Optional[int] = None, b_land: Optional[int] = None,
+        family: Optional[str] = None, technique: Optional[str] = None, overlap: Optional[int] = None,
+        b_pickup_ms: Optional[int] = None, a_out_start: Optional[int] = None,
+    ) -> dict:
+        """Update transition `pos` (1-based) in place inside `plan_track` and `plan_cue`."""
+        p = self.plan(int(plan_id))
+        tr_by_pos = {int(t["pos"]): t for t in p["tracks"]}
+        t_a = tr_by_pos.get(int(pos))
+        t_b = tr_by_pos.get(int(pos) + 1)
+        if not t_a or not t_b:
+            raise ValueError(f"no transition #{pos} in plan {plan_id}")
+        aid, bid = str(t_a["track_id"]), str(t_b["track_id"])
+        new_ae = int(a_e) if a_e is not None else t_a["e"]
+        new_bs = int(b_s) if b_s is not None else t_b["s"]
+        new_bland = int(b_land) if b_land is not None else t_b["land"]
+        new_fam = family if family is not None else t_a["family"]
+        new_tech = technique if technique is not None else t_a["technique"]
+        new_ov = int(overlap) if overlap is not None else (0 if new_fam == "cut" else (t_a["overlap"] or 8))
+        out_meta = dict((t_a["info"] or {}).get("out") or {})
+        if b_pickup_ms is not None:
+            out_meta["b_pickup_ms"] = int(b_pickup_ms)
+        t_a_info = dict(t_a["info"] or {})
+        t_a_info["out"] = out_meta
+
+        with self.tx() as c:
+            c.execute("UPDATE plan_track SET e=?, family=?, technique=?, overlap=?, info=? WHERE plan_id=? AND pos=?",
+                      (new_ae, new_fam, new_tech, new_ov, json.dumps(t_a_info), int(plan_id), int(pos)))
+            c.execute("UPDATE plan_track SET s=?, land=? WHERE plan_id=? AND pos=?",
+                      (new_bs, new_bland, int(plan_id), int(pos) + 1))
+
+            # Update Track A's outgoing cues (`out_start`, `out_done`)
+            c.execute("DELETE FROM plan_cue WHERE plan_id=? AND track_id=? AND role IN ('out_start','out_done')",
+                      (int(plan_id), aid))
+            b_title_short = ((t_b["info"] or {}).get("title") or bid)[:18]
+            if new_fam == "blend" and new_ov > 0:
+                os_bar = int(a_out_start) if a_out_start is not None else max(1, new_ae - new_ov)
+                c.execute("INSERT INTO plan_cue (plan_id, track_id, bar, beat, color, comment, role, offset_ms) VALUES (?,?,?,?,?,?,?,0)",
+                          (int(plan_id), aid, os_bar, 1, "red", f"OUT START: {new_ov}b {new_tech} -> {b_title_short}", "out_start"))
+                c.execute("INSERT INTO plan_cue (plan_id, track_id, bar, beat, color, comment, role, offset_ms) VALUES (?,?,?,?,?,?,?,0)",
+                          (int(plan_id), aid, new_ae, 1, "red", f"OUT DONE: pull {aid[:8]}", "out_done"))
+            else:
+                os_bar = int(a_out_start) if a_out_start is not None else max(1, new_ae - 8)
+                c.execute("INSERT INTO plan_cue (plan_id, track_id, bar, beat, color, comment, role, offset_ms) VALUES (?,?,?,?,?,?,?,0)",
+                          (int(plan_id), aid, os_bar, 1, "red", f"OUT START: prep {new_tech} -> {b_title_short}", "out_start"))
+                c.execute("INSERT INTO plan_cue (plan_id, track_id, bar, beat, color, comment, role, offset_ms) VALUES (?,?,?,?,?,?,?,0)",
+                          (int(plan_id), aid, new_ae, 1, "red", f"OUT DONE: {str(new_tech).upper()} -> {b_title_short}", "out_done"))
+
+            # Update Track B's incoming cues (`in_start`, `in_done`, `in`)
+            c.execute("DELETE FROM plan_cue WHERE plan_id=? AND track_id=? AND role IN ('in_start','in_done','in')",
+                      (int(plan_id), bid))
+            p_ms = int(b_pickup_ms or 0)
+            if new_bland > new_bs:
+                c.execute("INSERT INTO plan_cue (plan_id, track_id, bar, beat, color, comment, role, offset_ms) VALUES (?,?,?,?,?,?,?,?)",
+                          (int(plan_id), bid, new_bs, 1, "green", f"IN START: mix in ({new_bland - new_bs}b build)", "in_start", p_ms))
+                c.execute("INSERT INTO plan_cue (plan_id, track_id, bar, beat, color, comment, role, offset_ms) VALUES (?,?,?,?,?,?,?,0)",
+                          (int(plan_id), bid, new_bland, 1, "green", "IN DONE: drop lands", "in_done"))
+            else:
+                c.execute("INSERT INTO plan_cue (plan_id, track_id, bar, beat, color, comment, role, offset_ms) VALUES (?,?,?,?,?,?,?,?)",
+                          (int(plan_id), bid, new_bs, 1, "green", "IN: cut in here", "in", p_ms))
+        return self.plan(int(plan_id))
+
     # ------------------------------------------------------------------ plans
     def save_plan(self, *, playlist_id: Optional[str], name: str, profile: str, params: dict, summary: dict,
                   tracks: list[dict], cues: list[dict]) -> int:
@@ -326,8 +503,11 @@ class Store:
                           [(pid, t["pos"], t["track_id"], t["s"], t["land"], t.get("e"), t.get("family"),
                             t.get("technique"), t.get("overlap"), t.get("play_sec"), json.dumps(t.get("info") or {}))
                            for t in tracks])
-            c.executemany("INSERT INTO plan_cue VALUES (?,?,?,?,?,?,?)",
-                          [(pid, q["track_id"], q["bar"], q["beat"], q["color"], q["comment"], q.get("role"))
+            c.executemany("INSERT INTO plan_cue (plan_id, track_id, bar, beat, color, comment, role, slot, loop_bars, active_loop, offset_ms) "
+                          "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                          [(pid, q["track_id"], q["bar"], q["beat"], q["color"], q["comment"], q.get("role"),
+                            q.get("slot"), q.get("loop_bars"), int(bool(q.get("active_loop"))),
+                            int(round(q.get("offset_ms") or 0)))
                            for q in cues])
         return pid
 
@@ -374,9 +554,13 @@ class Store:
 
     def ledger_add(self, rows: list[dict]) -> None:
         with self.tx() as c:
-            c.executemany("INSERT OR REPLACE INTO cue_ledger VALUES (?,?,?,?,?,?,?,NULL)",
+            c.executemany("INSERT OR REPLACE INTO cue_ledger "
+                          "(cue_id, track_id, plan_id, position_ms, color, comment, created_at, deleted_at, kind, slot, out_ms, active_loop) "
+                          "VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?)",
                           [(str(r["cue_id"]), str(r["track_id"]), r.get("plan_id"), r.get("position_ms"),
-                            r.get("color"), r.get("comment"), now()) for r in rows])
+                            r.get("color"), r.get("comment"), now(), int(r.get("kind") or 0), r.get("slot"),
+                            int(r.get("out_ms") if r.get("out_ms") is not None else -1),
+                            int(bool(r.get("active_loop")))) for r in rows])
 
     def ledger_mark_deleted(self, cue_ids: Iterable[str]) -> None:
         with self.tx() as c:

@@ -16,8 +16,10 @@ def client(live_engine):
 
 def test_index_and_health(client):
     assert "Set planner" in client.get("/").text
+    assert client.get("/static/workbench.css").status_code == 200
+    assert client.get("/static/workbench.js").status_code == 200
     h = client.get("/api/health").json()
-    assert h["ok"] and "rekordbox_running" in h
+    assert h["ok"] and "rekordbox_running" in h and "ml" in h
 
 
 def test_plan_flow(client, live_engine):
@@ -39,6 +41,24 @@ def test_plan_flow(client, live_engine):
     assert sheet.status_code == 200 and 'class="tx"' in sheet.text
     x = client.get(f"/api/plans/{p['plan_id']}/export/json")
     assert x.status_code == 200 and x.content.startswith(b"{")
+
+    # Verify Dual-Deck Transition Workbench pair & pin endpoints
+    wb = client.get(f"/api/workbench/pair?plan_id={p['plan_id']}&pos=1").json()
+    assert wb["deck_a"]["id"] == p["transitions"][0]["a_id"]
+    assert wb["deck_b"]["id"] == p["transitions"][0]["b_id"]
+    assert len(wb["deck_a"]["waveform"]["low"]) >= 16
+
+    pinned = client.post("/api/workbench/pin", json={
+        "a_id": wb["deck_a"]["id"],
+        "b_id": wb["deck_b"]["id"],
+        "plan_id": p["plan_id"],
+        "pos": 1,
+        "family": "cut",
+        "technique": "wordloop",
+        "pads_a": [{"slot": "E", "sec": 12.34, "end_sec": 12.80, "color": "cyan", "comment": "WORD LOOP"}],
+    }).json()
+    assert pinned["transition"]["technique"] == "wordloop"
+    assert pinned["deck_a"]["pads"]["E"]["sec"] == 12.34
 
 
 def test_errors_are_json(client):

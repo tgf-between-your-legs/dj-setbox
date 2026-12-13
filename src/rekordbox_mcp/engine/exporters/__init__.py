@@ -12,8 +12,11 @@ from typing import Callable, Optional
 @dataclass
 class ExportCue:
     sec: float
-    color: str            # memory colour name (green, red, ...)
+    color: str            # colour name (green, red, magenta, orange, purple, ...)
     comment: str
+    slot: Optional[str] = None       # 'A'..'P' when writing hot cue / hot loop
+    end_sec: Optional[float] = None  # populated for loops
+    kind: str = "memory"             # 'memory' | 'hot' | 'both' | 'hot_loop' | 'memory_loop'
 
 
 @dataclass
@@ -27,6 +30,7 @@ class ExportTrack:
     location: Optional[str]     # local file path, or None for streamed tracks
     first_beat_sec: float = 0.0
     cues: list[ExportCue] = field(default_factory=list)
+    tempos: list[dict] = field(default_factory=list)   # optional [{sec, bpm}] multi-tempo segments
 
 
 @dataclass

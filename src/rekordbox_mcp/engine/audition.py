@@ -33,13 +33,14 @@ def _transitions(engine, plan: dict) -> list[dict]:
     for t, u in zip(tr, tr[1:]):
         fa, fb = fs[t["track_id"]], fs[u["track_id"]]
         ov = t["overlap"] or 0
-        feats = transition_features(fa, fb, t["land"], u["land"], t["e"], t["family"], ov, t["technique"], prof, t["s"])
-        fl = flags_for(feats, fa, fb, u["land"], prof, grids=False)
+        feats = transition_features(fa, fb, t["land"], u["land"], t["e"], t["family"], ov, t["technique"], prof,
+                                    t["s"], sB=u["s"])
+        fl = flags_for(feats, fa, fb, u["land"], prof, grids=False, sB=u["s"], E=t["e"])
         o = ov or 8
         out.append(dict(pos=t["pos"], a_id=t["track_id"], b_id=u["track_id"], a_title=fa.title, b_title=fb.title,
                         family=t["family"], technique=t["technique"], overlap=ov,
-                        out_start=t["e"] - o if t["family"] == "blend" else t["e"] - 8, out_done=t["e"],
-                        b_in=u["s"] if t["family"] == "blend" else u["land"], b_land=u["land"],
+                        out_start=t["e"] - o if t["family"] == "blend" else max(1, t["e"] - 8), out_done=t["e"],
+                        b_in=u["s"], b_land=u["land"],
                         bpm_a=fa.bpm, bpm_b=fb.bpm, features=feats, flags=fl, risk=risk(fl, feats)))
     return out
 
