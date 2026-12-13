@@ -30,13 +30,21 @@ analysed track, streamed tracks included:
    its own cues; hand-set hot and memory cues are never touched. Each write is one batch:
    one backup, one commit, then a verify pass.
 4. **Audition loop**: queues the riskiest transitions and builds an "Audition" playlist
-   with deck steps. You rate each pair with a green or red hot cue, or on the run sheet.
+   with deck steps. Use explicit ratings on the run sheet, through the MCP or with tagged hot cues.
 5. **Optimizer**: annealing over the order (pins, energy curve, crate subset) plus an exact
    DP over every landing and exit. Genre profiles live in YAML.
 6. **Learning**: logistic regression on your ratings and on weak labels from pasted
    tracklists. It only steers planning after it beats the hand-written score on held-out data.
 7. **Exports and app**: rekordbox XML, M3U8, Serato crate, JSON, a printable run sheet, and a
    local web UI.
+
+## Festival shows
+
+Choose `profile="kpop_festival"` for K-pop and classic EDM. The default remains `kpop`.
+The festival planner gives the intro, hook, drop and exit separate positions, protects the
+selected payoff and checks show duration against actual grid times. Start with
+`audit_set(playlist_id)` to inspect the existing order and cues. See the
+[festival guide](docs/festival.md) for the complete workflow, parameters, examples and limitations.
 
 ## Install
 
@@ -83,8 +91,8 @@ plan_set(playlist_id)               -> plan_id, every transition explained
 render_run_sheet(plan_id)           -> printable HTML with cue bars/times and QA flags
 audition_queue(plan_id)             -> riskiest transitions first
 stage_audition(plan_id, dry_run=False)   (rekordbox closed) -> "Audition" playlist + deck steps
-  ... play each pair, drop a GREEN or RED hot cue near A's OUT DONE ...
-collect_ratings(plan_id)
+  ... play the pair and copy pos and transition_key from audition_queue ...
+rate_transition(plan_id, pos, transition_key, works=True)
 set_landing(track, bar, "ear") / pin_transition(a, b, ...)   fix what you heard
 apply_plan(plan_id, dry_run=False)  (rekordbox closed) -> cues written, hand-set cues untouched
 ```
@@ -104,6 +112,8 @@ The engine tools, grouped by phase:
 | 2 audition | `audition_queue`, `stage_audition`, `collect_ratings`, `import_ratings` |
 | 3 optimizer | `optimize_set`, `parse_constraints`, `list_profiles` |
 | 4 learning | `train_model`, `import_tracklist`, `critique_plan` |
+| Festival planning | `rank_all_drops`, `find_signature_moments`, `rank_play_windows`, `set_window_preference`, `suggest_creative_transitions`, `validate_transition` |
+| Show review | `audit_set`, `list_snapshots`, `get_plan`, `compare_sets`, `build_show_blocks`, `rate_transition` |
 | 5 export | `export_plan` |
 
 ## How rekordbox 7 stores cues (verified on 7.2.18)

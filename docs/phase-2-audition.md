@@ -27,10 +27,10 @@ files you legally own, and is not planned.
   * Writes those tracks' plan cues through the phase 1 ledger path.
   * Fills a playlist named "Audition" with A1, B1, A2, B2 … (one backup, one commit).
   * Returns deck steps for each pair (`techniques.deck_steps`).
-* **Rating in rekordbox**: put a hot cue (any slot) within 4 bars of A's OUT DONE.
-  Green, lime, sea green or teal = works. Red, orange, pink or magenta = doesn't.
-  `collect_ratings` reads them, ignoring ledger cues and default-colour cues, and stores
-  each rating with a feature snapshot.
+* **Rating in rekordbox** requires a hot cue within four bars of A's OUT DONE.
+  Label the comment `RBMCP <transition_key> YES` or `RBMCP <transition_key> NO`.
+  Use the key from `audition_queue`. The MCP also accepts `rate_transition` directly.
+  A change to the mix points, technique or analyzed edit creates a new key.
 * **Rating on the run sheet**: Works / Doesn't buttons save in the browser. "Copy ratings"
   gives JSON for `import_ratings`.
 
@@ -50,7 +50,7 @@ files you legally own, and is not planned.
 * The queue is sorted by risk.
 * A dry run returns deck steps.
 * Staging 2 pairs builds a 3-track playlist in order (the shared middle track is collapsed).
-* A green hot cue placed at A's OUT DONE is read back as "works" with features.
+* An explicitly tagged YES hot cue placed at A's OUT DONE is read back as "works" with features.
 
 The web app's rating endpoint has its own test.
 
@@ -63,4 +63,4 @@ Not yet done with a person at real decks.
 
 * A rating cue placed far from OUT DONE (more than 4 bars) is missed. The tool says how
   many it read.
-* Both colours near one OUT DONE count as a conflict and are reported, not stored.
+* Opposing explicit tags near one OUT DONE count as a conflict and are reported, not stored.

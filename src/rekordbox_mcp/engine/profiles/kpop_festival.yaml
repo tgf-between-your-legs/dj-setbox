@@ -1,0 +1,14 @@
+name: kpop_festival
+description: K-pop hooks and classic EDM builds, protected drops, artist and genre spacing
+play:
+  min_sec: 60
+  target_sec: 75
+  max_sec: 90
+  min_bars_after_landing: 16
+festival:
+  short_warning_sec: 55
+  favorite_sec: 110
+  artist_cooldown: 4
+  edm_spacing: [2, 4]
+  min_prep_sec: 15
+  build_bars: [8, 16, 32]

@@ -105,10 +105,10 @@ def test_audition_round_trip(live_engine):
     assert st["playlist"]["tracks"] == 3                       # A1 B1(=A2) B2, consecutive duplicate collapsed
     tracks = [t["id"] for t in e.lib.playlist_tracks(st["playlist"]["playlist_id"])]
     assert tracks == ids[:3]
-    # rate transition 1 as works with a green hot cue near A's OUT DONE
+    # rate transition 1 as works with an explicit tagged hot cue near A's OUT DONE
     a = e.store.plan(p["plan_id"])["tracks"][0]
     f = e.features(a["track_id"])
-    e.lib.set_cue(a["track_id"], slot="P", position_sec=f.time_at(a["e"]), color="green", comment="works")
+    e.lib.set_cue(a["track_id"], slot="P", position_sec=f.time_at(a["e"]), color="green", comment=f"RBMCP {next(r for r in q if r['pos']==1)['transition_key']} YES")
     got = e.collect_ratings(p["plan_id"])
     assert [r["pos"] for r in got["rated"]] == [1] and got["rated"][0]["works"] is True
     assert e.store.ratings()[0]["features"]["blend"] in (0, 1)

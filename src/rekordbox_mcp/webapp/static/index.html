@@ -205,7 +205,7 @@ button:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3p
         '<div class="num">' + r.pos + '<small>→' + (r.pos + 1) + '</small></div>' +
         '<div><div class="names">' + esc(r.a_title) + ' <span>into</span> ' + esc(r.b_title) + '</div>' +
         '<div class="meta"><span class="chip ' + (r.family === 'cut' ? 'cut' : '') + '">' + esc(r.technique) + '</span> ' +
-        (r.family === 'blend' ? r.overlap + '-bar blend' : 'cut') + ' · A out at bar ' + r.out_done + ' · B lands bar ' + r.b_land + ' · risk ' + r.risk + '</div>' +
+        (r.family === 'blend' ? r.overlap + '-bar blend' : 'cut') + ' · A out at bar ' + r.out_done + ' · B in at bar ' + r.b_in + ' · B lands bar ' + r.b_land + ' · risk ' + r.risk + '</div>' +
         (r.flags.length ? '<ul class="flags">' + r.flags.map(function (f) { return '<li>' + esc(f) + '</li>'; }).join('') + '</ul>' : '') + '</div>' +
         '<div class="rate" data-a="' + esc(r.a_id) + '" data-b="' + esc(r.b_id) + '">' +
         '<button type="button" class="yes" aria-pressed="' + (r.rating === true) + '">Works</button>' +
@@ -280,7 +280,7 @@ button:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3p
   });
   $('collect').addEventListener('click', function () {
     run(api('/api/plans/' + state.plan.plan_id + '/collect', { method: 'POST' }).then(function (d) {
-      say('Read ' + d.rated.length + ' ratings from rekordbox' + (d.conflicts.length ? ', ' + d.conflicts.length + ' with both green and red' : '') + '.');
+      say('Read ' + d.rated.length + ' ratings from rekordbox' + (d.conflicts.length ? ', ' + d.conflicts.length + ' with conflicting votes' : '') + '.');
       return api('/api/plans/' + state.plan.plan_id).then(show);
     }));
   });

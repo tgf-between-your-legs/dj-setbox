@@ -77,7 +77,7 @@ class TrackFeatures:
 
     def win(self, a: int, b: int, col: int) -> float:
         """Mean of a bar-map column over bars [a, b)."""
-        rs = [self.rows[x - 1] for x in range(max(1, a), min(b, self.n_bars + 1))]
+        rs = [self.rows[x - 1] for x in range(max(1, round(a)), min(round(b), self.n_bars + 1))]
         return sum(r[col] for r in rs) / len(rs) if rs else 0.0
 
     def energy(self, a: int, b: int) -> float:

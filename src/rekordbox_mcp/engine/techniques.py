@@ -73,7 +73,6 @@ def deck_steps(tech: str, family: str, overlap: int, a_title: str, b_title: str,
         steps += [f"Leave deck 2 at its own {bpm_b:g} BPM; no sync needed.",
                   f"Play deck 1 from OUT START; you have 8 bars to get ready.",
                   f"{t.name}: {t.how}",
-                  f"On OUT DONE (A bar {a_out_done}) start deck 2 from bar {b_land} on the 1."]
-    steps.append("Rate it: put a GREEN hot cue near A's OUT DONE if it works, RED if it doesn't, "
-                 "then run collect_ratings.")
+                  f"On OUT DONE (A bar {a_out_done}) start deck 2 from bar {b_in}. Payoff at {b_land}."]
+    steps.append("Rate this exact transition on the run sheet or with rate_transition.")
     return steps

@@ -34,6 +34,9 @@ class PlanInputs:
     pair_pins: dict[tuple[str, str], dict] = field(default_factory=dict)  # {family?, technique?}
     grid_fix: dict[str, int] = field(default_factory=dict)     # beat offset of the real bar
     names: dict[str, tuple[str, str]] = field(default_factory=dict)       # display (title, artist)
+    settings: dict[str, dict] = field(default_factory=dict)
+    pads: dict[str, list] = field(default_factory=dict)
+    minutes: Optional[float] = None
 
 
 # ----------------------------------------------------------------------------- helpers
@@ -166,9 +169,7 @@ def short_name(t: str, n: int = 22) -> str:
 
 def place(bar: int, beat_offset: int) -> tuple[int, int]:
     """(bar, beat) on the rekordbox grid for a real bar start that is `beat_offset` beats from the grid's bar."""
-    if beat_offset == 0:
-        return bar, 1
-    idx = (bar - 1) * 4 + beat_offset
+    idx = round((bar - 1) * 4) + beat_offset
     return idx // 4 + 1, idx % 4 + 1
 
 
@@ -189,10 +190,20 @@ def plan(fs: list[TrackFeatures], inp: PlanInputs, prof: dict, extra: Optional[E
         nm = inp.names.get(ID[i])
         return (nm[1] if nm and nm[1] is not None else F[i].artist) or ""
 
+    windows = {}
+    if "festival" in prof:
+        from .windows import select, position
+        selected, runtime, objective = select(fs, inp, prof, extra, inp.minutes)
+        windows = dict(enumerate(selected, 1))
+        for i, w in windows.items():
+            warnings.extend(f"{title(i)}: {flag}" for flag in w["flags"])
+            warnings.extend(f"{title(i)}: {msg}" for msg in F[i].warnings)
     # 1) landings
     LAND: dict[int, int] = {}
     for i in F:
-        if ID[i] in inp.landings:
+        if windows:
+            LAND[i] = windows[i]["landing"]
+        elif ID[i] in inp.landings:
             LAND[i] = int(inp.landings[ID[i]])
         else:
             pick = int(inp.hints.get(ID[i]) or first_land(F[i], prof["landing"]["default_bar"]))
@@ -204,6 +215,15 @@ def plan(fs: list[TrackFeatures], inp: PlanInputs, prof: dict, extra: Optional[E
     PLAN: dict[int, dict] = {}; FAM: dict[int, str] = {}; OV: dict[int, int] = {}; COST: dict[int, float] = {}
     for a in range(1, N + 1):
         L = LAND[a]
+        if windows:
+            w = windows[a]
+            PLAN[a] = dict(s=w["entry"], L=L, E=w["exit"])
+            if a < N:
+                FAM[a] = w["family"]
+                u = windows[a+1]
+                OV[a+1] = int(u["landing"]-u["entry"]) if w["family"]=="blend" else 0
+                COST[a] = -w["score"]
+            continue
         sA = 1 if a == 1 else (L - OV[a] if FAM[a - 1] == "blend" else L)
         sA = max(1, sA)
         if a == N:
@@ -272,7 +292,11 @@ def plan(fs: list[TrackFeatures], inp: PlanInputs, prof: dict, extra: Optional[E
             word = TECHNIQUES[tech].out_word or "CUT"
             CUES[a] += [(E - 8, "red", f"OUT START: {sb} ready (8 bars)", "out_start"),
                         (E, "red", f"OUT DONE: {word} -> {sb}", "out_done")]
-            CUES[b] += [(q["L"], "green", f"IN: drops on {sa} {word.lower()}", "in")]
+            if q["s"] < q["L"]:
+                CUES[b] += [(q["s"], "green", f"IN START: solo after {sa}", "in_start"),
+                            (q["L"], "green", "IN DONE: payoff", "in_done")]
+            else:
+                CUES[b] += [(q["L"], "green", f"IN: drops on {sa} {word.lower()}", "in")]
         bo = OV.get(b, 0)
         av = F[a].win(E - max(bo, 4), E, ROW_VOCAL); bv = F[b].win(q["L"] - max(bo, 4), q["L"], ROW_VOCAL)
         d = F[b].bpm - F[a].bpm; gap = tempo_gap(F[a].bpm, F[b].bpm, prof["tempo"]["half_double_time"])
@@ -286,24 +310,46 @@ def plan(fs: list[TrackFeatures], inp: PlanInputs, prof: dict, extra: Optional[E
         else:
             if gap > prof["tempo"]["blend_max_pct"] / 100:
                 why.append(f"Tempo jumps {abs(d):.0f} BPM, too far to blend.")
-            else:
+            elif min(av, bv) >= prof["blend"]["vocal_stack_pct"]:
                 why.append("Both are singing at this point, so a blend would put two vocals on top of each other.")
-            why.append(f"{short_name(title(b))} starts right on its hook at bar {q['L']}.")
+            why.append(f"{short_name(title(b))} enters at {q['s']}, payoff at {q['L']}.")
             tempo_note = f"B at its own {F[b].bpm:g} BPM ({'+' if d > 0 else ''}{d:.0f})."
         if clash:
             why.append(f"Keys clash ({F[a].camelot} into {F[b].camelot}); keep the overlap thin.")
         rows.append(dict(a=a, b=b, a_id=ID[a], b_id=ID[b], family=fam, technique=tech, overlap=bo,
                          out_start=E - o if fam == "blend" else E - 8, out_done=E,
-                         b_in=q["s"] if fam == "blend" else q["L"], b_land=q["L"],
+                         b_in=q["s"], b_land=q["L"],
                          a_vocal=round(av), b_vocal=round(bv), gap_pct=round(gap * 100, 1), bpm_delta=round(d, 2),
                          key=f"{'clash' if clash else 'ok'} ({F[a].camelot}→{F[b].camelot})", clash=clash,
                          cost=round(float(COST.get(a, 0.0)), 3), note=" ".join(why), tempo=tempo_note))
     pN = PLAN[N]
     CUES[N] += [(pN["E"] - 8, "red", "OUT START: last 8 bars of the set", "out_start"),
                 (pN["E"], "red", "OUT DONE: echo out, end of set", "out_done")]
-    CUES[1] = [(1, "green", "IN START: set opener, start here", "in_start"),
+    CUES[1] = [(PLAN[1]["s"], "green", "IN START: set opener, start here", "in_start"),
                (PLAN[1]["L"], "green", "IN DONE: hook", "in_done")] + CUES[1]
 
+    if windows:
+        if PLAN[1]["s"] == PLAN[1]["L"]:
+            CUES[1].pop(1)
+        for i, w in windows.items():
+            prep_bar = max(w["entry"], w["exit"] - (OV.get(i + 1) or 8))
+            shift = inp.grid_fix.get(ID[i], 0)
+            w["seconds"]["out_start"] = position(F[i], prep_bar, shift)
+            CUES[i] = [(prep_bar if role == "out_start" else bar, c, msg, role) for bar, c, msg, role in CUES[i]]
+            if i < N:
+                rows[i - 1]["out_start"] = prep_bar
+            if w["recognition"] not in (w["entry"], w["landing"]):
+                CUES[i].append((w["recognition"], "green", "Recognition", "recognition"))
+            if w["protected_end"] < w["exit"] and w["protected_end"] != prep_bar:
+                CUES[i].append((w["protected_end"], "blue", "Payoff complete", "protected_end"))
+            w["prep_sec"] = round(
+                w["seconds"]["out_start"] - w["seconds"]["landing" if i > 1 and FAM[i - 1] == "blend" else "entry"], 2
+            )
+            if i < N and w["prep_sec"] < inp.settings.get(ID[i], {}).get(
+                "min_prep_sec", prof["festival"]["min_prep_sec"]
+            ):
+                warnings.append(f"{title(i)}: rushed load ({w['prep_sec']}s)")
+                w["flags"].append("rushed_load")
     cues = []
     for i in F:
         bars = [c[0] for c in CUES[i]]
@@ -311,7 +357,11 @@ def plan(fs: list[TrackFeatures], inp: PlanInputs, prof: dict, extra: Optional[E
             warnings.append(f"{title(i)}: two cues on the same bar {sorted(bars)}; plan is cramped")
         for bar, color, comment, role in sorted(CUES[i]):
             gb, gbeat = place(bar, inp.grid_fix.get(ID[i], 0))
-            cues.append(dict(track_id=ID[i], bar=gb, beat=gbeat, color=color, comment=comment, role=role))
+            cue = dict(track_id=ID[i], bar=gb, beat=gbeat, color=color, comment=comment, role=role)
+            if windows:
+                key = {"in": "entry", "in_start": "entry", "in_done": "landing", "out_done": "exit"}.get(role, role)
+                cue["offset_sec"] = round(windows[i]["seconds"][key]-position(F[i],bar,inp.grid_fix.get(ID[i],0)),4)
+            cues.append(cue)
 
     tracks = []
     for i in F:
@@ -320,6 +370,9 @@ def plan(fs: list[TrackFeatures], inp: PlanInputs, prof: dict, extra: Optional[E
                            family=FAM.get(i), technique=TECH.get(i), overlap=OV.get(i + 1, 0) if i < N else None,
                            play_sec=round((p["E"] - p["s"]) * F[i].bar_sec),
                            info=dict(title=title(i), artist=artist(i), bpm=F[i].bpm, camelot=F[i].camelot)))
+        if windows:
+            tracks[-1]["play_sec"] = windows[i]["play_sec"]
+            tracks[-1]["info"]["window"] = windows[i]
     for r in rows:
         tracks[r["a"] - 1]["info"]["out"] = r
     play = [t["play_sec"] for t in tracks]
@@ -329,6 +382,17 @@ def plan(fs: list[TrackFeatures], inp: PlanInputs, prof: dict, extra: Optional[E
                    cues=len(cues), minutes=round(total / 60, 1), play_sec_min=srt[0], play_sec_median=srt[len(srt) // 2],
                    play_sec_max=srt[-1], cost=round(float(sum(COST.values())), 3),
                    techniques={t: sum(r["technique"] == t for r in rows) for t in sorted(set(TECH.values()))})
+    if windows:
+        run = longest = 0
+        for w in selected:
+            run = run+1 if w["kind"]!="kpop" else 0
+            longest=max(run,longest)
+        summary.update(longest_run_without_kpop=longest,unknown_genre=sum(w["kind"]=="unknown" for w in selected),
+                       rushed_loads=sum("rushed load" in msg for msg in warnings),
+                       short_plays=sum("short_play" in w["flags"] for w in selected))
+        summary.update(minutes=round(runtime/60,2),duration_sec=round(runtime,2),cost=round(objective,3))
+        if inp.minutes:
+            summary["runtime_error_sec"] = round(runtime-inp.minutes*60,2)
     return dict(tracks=tracks, transitions=rows, cues=cues, summary=summary, warnings=warnings,
                 profile=prof["name"])
 

@@ -18,7 +18,7 @@ classifiers = [
 ]
 dependencies = [
     "fastmcp>=4.0.3",
-    "pyrekordbox>=0.4.4",
+    "pyrekordbox>=0.4.4,<0.5",
     "numpy>=1.26",
     "pyyaml>=6",
     "jsonschema>=4",

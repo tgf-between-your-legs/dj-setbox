@@ -125,6 +125,11 @@ class OrderConstraints:
     bpm_curve: list[tuple[float, float]] = field(default_factory=list)      # (0..1, bpm) optional target
     prefer: list[dict] = field(default_factory=list)            # {ids: [...], region: [x0, x1], weight}
     weights: dict[str, float] = field(default_factory=dict)
+    artist_cooldown: Optional[int] = None
+    edm_spacing: Optional[list[int]] = None
+    kinds: dict[str,str] = field(default_factory=dict)
+    roles: dict[str,str] = field(default_factory=dict)
+    role_curve: list[dict] = field(default_factory=list)
 
 
 DEFAULT_W = {"tempo": 1.0, "key": 1.2, "energy_step": 2.0, "curve": 6.0, "bpm_curve": 0.05, "prefer": 3.0,
@@ -184,6 +189,8 @@ def optimize_order(fs: list[TrackFeatures], prof: dict, cons: Optional[OrderCons
     cons = cons or OrderConstraints()
     w = DEFAULT_W | cons.weights
     pool = [f for f in fs if f.id not in cons.exclude]
+    if len(pool)<2:
+        raise ValueError("Need at least two eligible tracks")
     idx = {f.id: i for i, f in enumerate(pool)}
     energy = track_energy(pool, landings or {})
     M = pair_matrix(pool, energy, prof, w)
@@ -192,13 +199,42 @@ def optimize_order(fs: list[TrackFeatures], prof: dict, cons: Optional[OrderCons
     rng = random.Random(seed)
     prefer = [(set(p["ids"]), p["region"], p.get("weight", 1.0)) for p in cons.prefer]
 
+    festival = prof.get("festival",{})
+    cooldown = cons.artist_cooldown if cons.artist_cooldown is not None else festival.get("artist_cooldown", 0)
+    spacing = cons.edm_spacing if cons.edm_spacing is not None else festival.get("edm_spacing")
+    artists = [f.artist.strip().casefold() if f.artist else "" for f in pool]
+    kinds = [cons.kinds.get(f.id) for f in pool]
+    locked = set(cons.adjacent)
+    have_edm = "edm" in kinds
+
     def cost(order: list[int]) -> float:
-        n = len(order); c = 0.0
+        n = len(order)
+        c = 0.0
         for x, y in zip(order, order[1:]):
             c += M[x, y]
+        seen, since, started = {}, 0 if have_edm else None, False
         for k, t in enumerate(order):
+            if cooldown and artists[t]:
+                previous = seen.get(artists[t])
+                if previous is not None:
+                    c += 3 * max(0, cooldown + 1 - (k - previous))
+                seen[artists[t]] = k
+            if spacing:
+                if kinds[t] == "edm":
+                    if not started:
+                        c += 3 * max(0, since - spacing[1])
+                    elif (pool[order[k - 1]].id, pool[t].id) not in locked:
+                        c += 6 * max(0, spacing[0] - since, since - spacing[1])
+                    started = True
+                    since = 0
+                elif kinds[t] == "kpop" and since is not None:
+                    since += 1
             pos = k / max(1, n - 1)
             tid = pool[t].id
+            for rule in cons.role_curve:
+                if cons.roles.get(tid) == rule["role"]:
+                    low, high = rule["region"]
+                    c += 8 * max(0, low - pos, pos - high)
             if cons.energy_curve:
                 c += w["curve"] * (energy[tid] - _interp(cons.energy_curve, pos)) ** 2
             if cons.bpm_curve:
@@ -206,6 +242,8 @@ def optimize_order(fs: list[TrackFeatures], prof: dict, cons: Optional[OrderCons
             for ids, (x0, x1), wt in prefer:
                 if tid in ids and not (x0 <= pos <= x1):
                     c += w["prefer"] * wt * min(abs(pos - x0), abs(pos - x1))
+        if spacing and since is not None:
+            c += 3*max(0,since-spacing[1])
         # pins (soft but huge, so moves can pass through infeasible states)
         if cons.opener and pool[order[0]].id != cons.opener:
             c += w["pin"]
@@ -228,11 +266,24 @@ def optimize_order(fs: list[TrackFeatures], prof: dict, cons: Optional[OrderCons
         cur = [idx[t] for t in start if t in idx][:size]
     else:
         cur = sorted(range(n_all), key=lambda i: (pool[i].bpm, energy[pool[i].id]))
-        must = [idx[t] for t in cons.include | {x for x in (cons.opener, cons.closer) if x} | set(cons.fixed) if t in idx]
+        must = [idx[t] for t in {v for pair in cons.adjacent for v in pair} | cons.include | {x for x in (cons.opener, cons.closer) if x} | set(cons.fixed) if t in idx]
+        if len(must)>size:
+            raise ValueError("More required tracks than available slots")
         if size < n_all:
             rest = [i for i in cur if i not in must]
             keep = set(must) | set(rest[:max(0, size - len(must))])
             cur = [i for i in cur if i in keep]
+    # Start with feasible chains even for long locked runs in a large crate.
+    pairs = {idx[a]:idx[b] for a,b in cons.adjacent if a in idx and b in idx}
+    if pairs:
+        for root in sorted(set(pairs)-set(pairs.values())):
+            chain=[root]
+            while chain[-1] in pairs and pairs[chain[-1]] not in chain:
+                chain.append(pairs[chain[-1]])
+            if all(x in cur for x in chain):
+                where=min(cur.index(x) for x in chain)
+                cur=[x for x in cur if x not in chain]
+                cur[where:where]=chain
     if cons.opener in idx and idx[cons.opener] in cur:
         cur.remove(idx[cons.opener]); cur.insert(0, idx[cons.opener])
     if cons.closer in idx and idx[cons.closer] in cur:

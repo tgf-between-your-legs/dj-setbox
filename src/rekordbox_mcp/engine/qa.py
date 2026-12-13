@@ -31,7 +31,10 @@ RISK_WEIGHTS = {
 
 def transition_features(fa: TrackFeatures, fb: TrackFeatures, La: int, Lb: int, E: int, family: str, overlap: int,
                         technique: Optional[str], prof: dict, sA: Optional[int] = None) -> dict:
-    o = overlap or 0
+    o = int(overlap or 0)
+    sA = sA if sA is not None else La
+    play = (E - sA) * fa.bar_sec
+    E, Lb = round(E), round(Lb)
     gap = tempo_gap(fa.bpm, fb.bpm, prof["tempo"]["half_double_time"]) * 100
     kscore, _ = rbcore.key_compatibility(_key_name(fa), _key_name(fb))
     av = fa.win(E - max(o, 4), E, ROW_VOCAL); bv = fb.win(Lb - max(o, 4), Lb, ROW_VOCAL)
@@ -40,8 +43,6 @@ def transition_features(fa: TrackFeatures, fb: TrackFeatures, La: int, Lb: int, 
                               for i in range(o)])) / 100
     else:
         bass = 0.0
-    sA = sA if sA is not None else La
-    play = (E - sA) * fa.bar_sec
     s_b = fb.strength
     feats = {
         "tempo_gap_pct": round(gap, 2), "key_score": kscore, "key_clash": int(not camelot_ok(fa.camelot, fb.camelot)),

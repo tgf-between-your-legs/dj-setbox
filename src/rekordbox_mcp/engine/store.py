@@ -157,6 +157,27 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE pair_pin ADD COLUMN strict INTEGER NOT NULL DEFAULT 1;
     """,
+    # Existing ledger entries have one known owner. Keep a claim per show on shared cues.
+    """
+    ALTER TABLE plan_cue ADD COLUMN offset_sec REAL NOT NULL DEFAULT 0;
+    ALTER TABLE cue_ledger ADD COLUMN adopted INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE cue_owner (
+        cue_id TEXT NOT NULL, show_id TEXT NOT NULL, plan_id INTEGER NOT NULL,
+        PRIMARY KEY(cue_id, show_id)
+    );
+    INSERT INTO cue_owner
+        SELECT l.cue_id, COALESCE('playlist:' || p.playlist_id, 'plan:' || p.plan_id), p.plan_id
+        FROM cue_ledger l JOIN plan p ON p.plan_id=l.plan_id WHERE l.deleted_at IS NULL;
+    ALTER TABLE rating ADD COLUMN transition_key TEXT;
+    CREATE TABLE window_preference (
+        playlist_id TEXT NOT NULL, track_id TEXT NOT NULL, data TEXT NOT NULL,
+        PRIMARY KEY (playlist_id, track_id)
+    );
+    CREATE TABLE set_snapshot (
+        snapshot_id INTEGER PRIMARY KEY, playlist_id TEXT NOT NULL, taken_at TEXT NOT NULL,
+        data TEXT NOT NULL
+    );
+    """,
 ]
 
 
@@ -315,6 +336,19 @@ class Store:
     def pair_pins(self) -> dict[tuple[str, str], dict]:
         return {(r["a_id"], r["b_id"]): r for r in self.q("SELECT * FROM pair_pin")}
 
+    def preferences(self, playlist_id):
+        rows = self.q("SELECT track_id,data FROM window_preference WHERE playlist_id=?", (playlist_id,))
+        return {r["track_id"]:json.loads(r["data"]) for r in rows}
+
+    def set_preference(self, playlist_id, track_id, settings):
+        with self.tx() as c:
+            if settings:
+                c.execute("INSERT OR REPLACE INTO window_preference VALUES (?,?,?)",
+                          (playlist_id,track_id,json.dumps(settings,allow_nan=False)))
+            else:
+                c.execute("DELETE FROM window_preference WHERE playlist_id=? AND track_id=?",
+                          (playlist_id,track_id))
+
     # ------------------------------------------------------------------ plans
     def save_plan(self, *, playlist_id: Optional[str], name: str, profile: str, params: dict, summary: dict,
                   tracks: list[dict], cues: list[dict]) -> int:
@@ -326,8 +360,8 @@ class Store:
                           [(pid, t["pos"], t["track_id"], t["s"], t["land"], t.get("e"), t.get("family"),
                             t.get("technique"), t.get("overlap"), t.get("play_sec"), json.dumps(t.get("info") or {}))
                            for t in tracks])
-            c.executemany("INSERT INTO plan_cue VALUES (?,?,?,?,?,?,?)",
-                          [(pid, q["track_id"], q["bar"], q["beat"], q["color"], q["comment"], q.get("role"))
+            c.executemany("INSERT INTO plan_cue VALUES (?,?,?,?,?,?,?,?)",
+                          [(pid, q["track_id"], q["bar"], q["beat"], q["color"], q["comment"], q.get("role"), q.get("offset_sec", 0))
                            for q in cues])
         return pid
 
@@ -372,24 +406,46 @@ class Store:
             sql += " WHERE " + " AND ".join(conds)
         return self.q(sql, args)
 
+    @staticmethod
+    def show_id(plan):
+        return f"playlist:{plan['playlist_id']}" if plan.get("playlist_id") is not None else f"plan:{plan['plan_id']}"
+
+    def owners(self, tracks):
+        result = {}
+        for row in self.q("SELECT o.* FROM cue_owner o JOIN cue_ledger l USING(cue_id) "
+                          "WHERE l.deleted_at IS NULL AND l.track_id IN (" + ",".join("?"*len(tracks)) + ")", tracks):
+            result.setdefault(row["cue_id"], {})[row["show_id"]] = row["plan_id"]
+        return result
+
+    def claim(self, plan, keep, release=()):
+        show = self.show_id(plan)
+        with self.tx() as c:
+            c.executemany("DELETE FROM cue_owner WHERE cue_id=? AND show_id=?", [(i,show) for i in release])
+            c.executemany("INSERT OR REPLACE INTO cue_owner VALUES (?,?,?)",
+                          [(i,show,plan["plan_id"]) for i in keep])
+
     def ledger_add(self, rows: list[dict]) -> None:
         with self.tx() as c:
-            c.executemany("INSERT OR REPLACE INTO cue_ledger VALUES (?,?,?,?,?,?,?,NULL)",
+            c.executemany("INSERT OR REPLACE INTO cue_ledger VALUES (?,?,?,?,?,?,?,NULL,?)",
                           [(str(r["cue_id"]), str(r["track_id"]), r.get("plan_id"), r.get("position_ms"),
-                            r.get("color"), r.get("comment"), now()) for r in rows])
+                            r.get("color"), r.get("comment"), now(), int(r.get("adopted",False))) for r in rows])
+            c.executemany("INSERT OR REPLACE INTO cue_owner SELECT ?, COALESCE('playlist:' || playlist_id, 'plan:' || plan_id), "
+                          "plan_id FROM plan WHERE plan_id=?", [(str(r["cue_id"]),r.get("plan_id")) for r in rows])
 
     def ledger_mark_deleted(self, cue_ids: Iterable[str]) -> None:
         with self.tx() as c:
-            c.executemany("UPDATE cue_ledger SET deleted_at=? WHERE cue_id=?", [(now(), str(i)) for i in cue_ids])
+            ids = list(cue_ids)
+            c.executemany("UPDATE cue_ledger SET deleted_at=? WHERE cue_id=?", [(now(), str(i)) for i in ids])
+            c.executemany("DELETE FROM cue_owner WHERE cue_id=?", [(str(i),) for i in ids])
 
     # ------------------------------------------------------------------ ratings
     def add_rating(self, a_id: str, b_id: str, works: bool, source: str, plan_id: Optional[int] = None,
-                   weight: float = 1.0, features: Optional[dict] = None, note: Optional[str] = None) -> None:
+                   weight: float = 1.0, features: Optional[dict] = None, note: Optional[str] = None, transition_key: Optional[str] = None) -> None:
         with self.tx() as c:
-            c.execute("INSERT OR REPLACE INTO rating (plan_id, a_id, b_id, verdict, source, weight, features, note, created_at) "
-                      "VALUES (?,?,?,?,?,?,?,?,?)",
+            c.execute("INSERT OR REPLACE INTO rating (plan_id, a_id, b_id, verdict, source, weight, features, note, created_at, transition_key) "
+                      "VALUES (?,?,?,?,?,?,?,?,?,?)",
                       (plan_id, str(a_id), str(b_id), 1 if works else 0, source, weight,
-                       json.dumps(features) if features else None, note, now()))
+                       json.dumps(features) if features else None, note, now(), transition_key))
 
     def ratings(self, source: Optional[str] = None) -> list[dict]:
         rows = self.q("SELECT * FROM rating" + (" WHERE source=?" if source else "") + " ORDER BY rating_id",

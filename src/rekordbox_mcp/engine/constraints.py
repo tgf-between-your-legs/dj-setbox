@@ -23,6 +23,13 @@ SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
     "properties": {
         "profile": {"type": "string", "description": "genre profile name, e.g. kpop, house, dnb, trap"},
+        "artist_cooldown": {"type":"integer","minimum":0},
+        "edm_spacing": {"type":"array","items":{"type":"integer","minimum":0},"minItems":2,"maxItems":2},
+        "locked_sequences":{"type":"array","items":{"type":"array","items":TRACK_REF,"minItems":2}},
+        "windows":{"type":"object","description":"Track id to settings including kind (kpop, edm, unknown), role, favorite, entry, recognition, landing, protected_end, exit", "additionalProperties":{"type":"object"}},
+        "role_curve":{"type":"array","items":{"type":"object","additionalProperties":False,
+                       "properties":{"role":{"enum":["recognition","build","payoff","bridge","reset","wildcard"]},"region":POINT},
+                       "required":["role","region"]}},
         "size": {"type": ["integer", "null"], "minimum": 2, "description": "number of tracks to pick from the crate"},
         "minutes": {"type": ["number", "null"], "minimum": 5, "description": "target set length in minutes"},
         "opener": {**TRACK_REF, "type": ["string", "null"]},
@@ -57,11 +64,13 @@ SYSTEM = ("You turn a DJ's plain-English request into set constraints. Use only 
 
 def validate(d: dict) -> dict:
     jsonschema.validate(d, SCHEMA)
+    if "edm_spacing" in d and d["edm_spacing"][0]>d["edm_spacing"][1]:
+        raise ValueError("edm_spacing expects a minimum followed by a maximum")
     for k in ("energy_curve",):
         for x, y in d.get(k) or []:
             if not (0 <= x <= 1 and 0 <= y <= 1):
                 raise ValueError(f"{k} points must be within 0..1")
-    for x0, x1 in [p["region"] for p in d.get("prefer") or []]:
+    for x0, x1 in [p["region"] for p in (d.get("prefer") or [])+(d.get("role_curve") or [])]:
         if not (0 <= x0 <= x1 <= 1):
             raise ValueError("prefer.region must be [start, end] within 0..1")
     return d
@@ -106,10 +115,13 @@ def to_order_constraints(d: dict, crate: list[dict], avg_play_sec: float = 72.0)
     size = d.get("size")
     if not size and d.get("minutes"):
         size = max(2, round(d["minutes"] * 60 / avg_play_sec))
+    sequences = [[resolve(i,crate) for i in seq] for seq in d.get("locked_sequences",[])]
     return OrderConstraints(
+        artist_cooldown=d.get("artist_cooldown"), edm_spacing=d.get("edm_spacing"),
+        role_curve=d.get("role_curve",[]),
         opener=resolve(d.get("opener"), crate), closer=resolve(d.get("closer"), crate),
         fixed={resolve(f["track"], crate): int(f["position"]) for f in d.get("fixed") or []},
-        adjacent=[(resolve(p["a"], crate), resolve(p["b"], crate)) for p in d.get("adjacent") or []],
+        adjacent=[(resolve(p["a"], crate), resolve(p["b"], crate)) for p in d.get("adjacent") or []]+[pair for seq in sequences for pair in zip(seq,seq[1:])],
         exclude={resolve(x, crate) for x in d.get("exclude") or []},
         include={resolve(x, crate) for x in d.get("include") or []},
         size=size,

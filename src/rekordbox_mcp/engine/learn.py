@@ -92,7 +92,12 @@ def evaluate(rows: list[dict], k: int = 5, seed: int = 0) -> dict:
 
 
 def training_rows(store: Store) -> list[dict]:
-    return [r for r in store.ratings() if r["features"]]
+    rows = {}
+    for r in store.ratings():
+        if not r["features"] or (r["source"]=="rekordbox" and not r.get("transition_key")):
+            continue
+        rows[r.get("transition_key") or r["rating_id"]] = r
+    return list(rows.values())
 
 
 def train(store: Store, profile: str = "kpop", force_active: bool = False) -> dict:

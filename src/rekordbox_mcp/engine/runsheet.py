@@ -63,7 +63,9 @@ def render(plan: dict, times: Optional[dict] = None, title: Optional[str] = None
             return ""
         if bar > len(ts):
             return "end"
-        s = ts[bar - 1]
+        w = P[n]["info"].get("window", {})
+        s = next((w["seconds"][k] for k in ("entry","landing","exit") if w.get(k)==bar),
+                 w.get("seconds",{}).get("out_start",ts[int(bar)-1]))
         return f"{int(s // 60)}:{s % 60:05.2f}"
 
     # BPM arc
@@ -113,7 +115,12 @@ def render(plan: dict, times: Optional[dict] = None, title: Optional[str] = None
             else:
                 out = [cue("OUT START", "r", r["out_start"], tm(n, r["out_start"])),
                        cue("OUT DONE: " + (t.out_word or "CUT"), "r", r["out_done"], tm(n, r["out_done"]))]
-                ins = [cue("IN (start + done)", "g", r["b_land"], tm(n + 1, r["b_land"]))]
+                ins = [cue("IN", "g", r["b_in"], tm(n + 1, r["b_in"]))]
+                if r["b_in"] != r["b_land"]:
+                    ins.append(cue("PAYOFF", "g", r["b_land"], tm(n + 1, r["b_land"])))
+            w = P[n+1]["info"].get("window")
+            if w:
+                meta += f" · {w['role']} · protect through bar {w['protected_end']} · prep {w['prep_sec']}s"
             # the note already explains a key clash; don't repeat it as a flag
             fl = [f for f in (flags.get((a["id"], b["id"])) or []) if f.get("code") != "key_clash"]
             fl_html = ("<ul class=\"flags\">" + "".join(f"<li>{e(f['message'])}</li>" for f in fl) + "</ul>") if fl else ""
@@ -146,7 +153,7 @@ def render(plan: dict, times: Optional[dict] = None, title: Optional[str] = None
         ("Let tempo move", "In a blend the new track plays at the old tempo, then you ease it to its own over 16-32 bars."),
         ("Vocals decide the move", "When only one track sings, blend. When both sing, cut or filter."),
         ("Key clashes stay short", (clashes + " blend across a key clash. Keep those to drums or filter.") if clashes else "No blend crosses a key clash."),
-        ("Cue colours", "Green IN START where a song comes in under the last one, green IN DONE where it plays alone, red OUT START where the next song comes in, red OUT DONE where it's gone. Cut-ins have one green cue."),
+        ("Cue colours", "Green IN START where a song comes in under the last one, green IN DONE where it plays alone, red OUT START where the next song comes in, red OUT DONE where it's gone. A solo build has a separate green payoff cue."),
     ]
     name = title or plan.get("name") or f"Plan {plan.get('plan_id')}"
     stats = (f"<span><b>{N}</b>tracks</span><span><b>{min(bp):g}→{max(bp):g}</b>BPM</span>"

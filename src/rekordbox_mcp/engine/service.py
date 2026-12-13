@@ -70,6 +70,29 @@ class Engine:
         return _planner.PlanInputs(order=list(order), landings=fixed, hints=hints, exit_pins=exits, pair_pins=pairs,
                                    grid_fix=self.store.grid_fixes(), names=names)
 
+    def hand_pads(self, tid):
+        c = self.lib.content(tid)
+        grid = self.lib.analysis(c)["grid"]
+        return [q for q in self.lib.cues(c, grid) if q["type"] == "hot"]
+
+    def window_preferences(self, playlist_id, settings, crate):
+        prefs = self.store.preferences(playlist_id)
+        merged = {str(r["id"]): prefs.get(str(r["id"]), {}) for r in crate}
+        for tid, override in settings.items():
+            if tid not in merged or not isinstance(override, dict):
+                raise ValueError("Use a dictionary of settings for each track ID in the crate")
+            merged[tid] = merged[tid] | override
+        return merged
+
+    def festival_inputs(self, inp, settings, crate):
+        from .windows import kind_from_genre
+
+        meta = {str(r["id"]): r for r in crate}
+        for tid in inp.order:
+            inp.settings[tid] = {"kind": kind_from_genre(meta[tid].get("genre")), **settings.get(tid, {})}
+            inp.pads[tid] = self.hand_pads(tid)
+        return inp
+
     # ------------------------------------------------------------------ planning
     def plan_set(self, playlist_id: Optional[str] = None, order: Optional[list[str]] = None,
                  profile: str = "kpop", opener: Optional[str] = None, closer: Optional[str] = None,
@@ -87,6 +110,14 @@ class Engine:
         prof = _profiles.load(profile)
         fs = self.features_many(order)
         inp = self.inputs(order, pins)
+        if "festival" in prof:
+            crate = self.crate(playlist_id) if playlist_id else []
+            present = {c["id"] for c in crate}
+            crate.extend(self.lib.track_summary(self.lib.content(i)) for i in order if i not in present)
+            settings=self.window_preferences(playlist_id,(pins or {}).get("windows",{}),crate)
+            self.festival_inputs(inp,settings,crate)
+        elif (pins or {}).get("windows"):
+            raise ValueError("Use kpop_festival for play windows")
         extra = self._model_cost(profile) if use_model else None
         p = _planner.plan(fs, inp, prof, extra=extra)
         if save:
@@ -108,6 +139,15 @@ class Engine:
         prof = _profiles.load(profile)
         fa, fb = self.features(a_id), self.features(b_id)
         inp = self.inputs([str(a_id), str(b_id)])
+        if "festival" in prof:
+            from .show import validate
+            pins = {"landings":{i:b for i,b in ((a_id,a_land),(b_id,b_land)) if b is not None}}
+            plan = self.plan_set(order=[a_id,b_id],profile=profile,pins=pins,save=False)
+            t,u = plan["tracks"]
+            report = validate(fa,fb,t["s"],t["land"],t["e"],u["s"],u["land"],t["family"],
+                              t["technique"],t["info"]["window"]["protected_end"],profile)
+            return dict(report,a=dict(id=a_id,title=fa.title,landing=t["land"]),
+                        b=dict(id=b_id,title=fb.title,landing=u["land"]),cost=plan["summary"]["cost"])
         La = a_land or inp.landings.get(str(a_id)) or _planner.refine_landing(fa, _planner.first_land(fa), prof)
         Lb = b_land or inp.landings.get(str(b_id)) or _planner.refine_landing(fb, _planner.first_land(fb), prof)
         return transition_report(fa, fb, La, Lb, prof)
@@ -234,12 +274,34 @@ class Engine:
         fs = {f.id: f for f in self.features_many(ids)}
         cons = _cons.to_order_constraints(constraints, crate, prof["play"]["target_sec"]) if constraints else _opt.OrderConstraints()
         inp0 = self.inputs(ids)
+        if "festival" in prof:
+            from .windows import kind_from_genre
+            settings=self.window_preferences(playlist_id,constraints.get("windows",{}),crate)
+            for c in crate:
+                spec=settings.get(c["id"],{})
+                kind=spec.get("kind",kind_from_genre(c.get("genre")))
+                cons.kinds[c["id"]]=kind
+                cons.roles[c["id"]]=spec.get("role",{"kpop":"recognition","edm":"payoff"}.get(kind,"bridge"))
+        elif any(k in constraints for k in ("windows","edm_spacing","role_curve")):
+            raise ValueError("Use kpop_festival for play windows, roles and EDM spacing")
+        if not keep_order and len(ids)!=len(set(ids)):
+            raise ValueError("Repeated tracks require keep_order=True")
+
         if keep_order:
             order = [i for i in ids if i not in cons.exclude]
             ores = {"order": order, "cost": None, "violations": []}
         else:
             ores = _opt.optimize_order(list(fs.values()), prof, cons, landings=inp0.landings, iters=iters, seed=seed)
             order = ores["order"]
+        locked_boundaries = set()
+        if constraints.get("locked_sequences"):
+            for seq in constraints["locked_sequences"]:
+                target = [_cons.resolve(i,crate) for i in seq]
+                idx=next((i for i in range(len(order)) if order[i:i+len(target)]==target),None)
+                if idx is not None:
+                    locked_boundaries.update(range(idx+1,idx+len(target)))
+                else:
+                    raise ValueError(f"Could not keep locked sequence {seq}. Check exclusions, size and pins.")
         inp = self.inputs(order)
         if free_landings:
             inp.hints.update({k: v for k, v in inp.landings.items()
@@ -248,14 +310,18 @@ class Engine:
                             if (self.store.landings().get(k) or {}).get("source") == "ear"}
         extra = self._model_cost(profile)
         flist = [fs[t] for t in order]
-        pts = _opt.optimize_points(flist, inp, prof, respect_exit_pins=respect_exit_pins, extra=extra)
-        final = _planner.PlanInputs(order=order, landings=pts["landings"], hints={}, exit_pins=pts["exits"],
-                                    pair_pins={**inp.pair_pins, **{k: {**(inp.pair_pins.get(k) or {}), "family": v}
-                                                                   for k, v in pts["families"].items()}},
-                                    grid_fix=inp.grid_fix, names=inp.names)
-        p = _planner.plan(flist, final, prof, extra=extra)
-        p["optimizer"] = {"order_cost": ores["cost"], "violations": ores["violations"], "points_cost": pts["cost"],
-                          "plan_cost": _planner.plan_cost(flist, p, prof)}
+        if "festival" in prof:
+            self.festival_inputs(inp,settings,crate)
+            inp.minutes=constraints.get("minutes")
+            if not respect_exit_pins:
+                inp.exit_pins.clear()
+            p = _planner.plan(flist,inp,prof,extra=extra)
+            p["optimizer"] = {"order_cost":ores["cost"],"violations":ores["violations"],
+                              "window_cost":p["summary"]["cost"]}
+        else:
+            p = self._legacy_points(flist, inp, prof, respect_exit_pins, extra, order, ores)
+        if locked_boundaries:
+            p["summary"]["locked_boundaries"]=sorted(locked_boundaries)
         if save:
             p["plan_id"] = self.store.save_plan(
                 playlist_id=playlist_id, name=name or f"optimized {profile}", profile=profile,
@@ -264,8 +330,23 @@ class Engine:
                 tracks=p["tracks"], cues=p["cues"])
         return p
 
+    @staticmethod
+    def _legacy_points(flist, inp, prof, respect_exit_pins, extra, order, ores):
+        from . import optimizer as _opt
+        pts = _opt.optimize_points(flist, inp, prof, respect_exit_pins=respect_exit_pins, extra=extra)
+        final = _planner.PlanInputs(order=order, landings=pts["landings"], hints={}, exit_pins=pts["exits"],
+                                    pair_pins={**inp.pair_pins, **{k: {**(inp.pair_pins.get(k) or {}), "family": v}
+                                                                   for k, v in pts["families"].items()}},
+                                    grid_fix=inp.grid_fix, names=inp.names)
+        p = _planner.plan(flist, final, prof, extra=extra)
+        p["optimizer"] = {"order_cost": ores["cost"], "violations": ores["violations"], "points_cost": pts["cost"],
+                          "plan_cost": _planner.plan_cost(flist, p, prof)}
+        return p
+
     def plan_cost(self, plan_id: int) -> float:
         plan = self.store.plan(plan_id)
+        if "duration_sec" in plan["summary"]:
+            return plan["summary"]["cost"]
         fs = self.features_many([t["track_id"] for t in plan["tracks"]])
         return _planner.plan_cost(fs, plan, _profiles.load(plan["profile"]))
 
@@ -302,16 +383,21 @@ class Engine:
     def critique(self, plan_id: int, client_=None) -> str:
         from . import llm
         plan = self.store.plan(plan_id)
-        lines = []
+        lines = [json.dumps(plan["params"].get("constraints",{}))]
         for t in plan["tracks"]:
             f = self.features(t["track_id"])          # metadata from the library + display names, not the plan row
             o = t["info"].get("out") or {}
-            play = round((t["e"] - t["s"]) * f.bar_sec) if t["e"] else None
+            play = t["play_sec"] or (round((t["e"] - t["s"]) * f.bar_sec) if t["e"] else None)
             lines.append(f"{t['pos']}. {f.artist} - {f.title} ({f.bpm:g} BPM, {f.camelot or '?'}, {f.mood or '?'} mood) "
                          f"plays bars {t['s']}-{t['e']} (~{play}s), lands bar {t['land']}"
                          + (f" -> next: {t['technique']} ({t['family']}{', ' + str(t['overlap']) + ' bars' if t['overlap'] else ''})"
                             if t["technique"] else "")
                          + (f"; {o.get('note')}" if o.get("note") else ""))
+            w=t["info"].get("window")
+            if w:
+                ev=w["evidence"]
+                lines.append(json.dumps(dict(kind=w["kind"],role=w["role"],flags=w["flags"],protected_end=w["protected_end"],
+                      drops=ev["drops"][:3],alternate=ev["alternatives"][:2],signatures=ev["signatures"][:4],rejected=ev["rejected"][:2])))
         return llm.critique_plan("\n".join(lines), client_=client_)
 
     # ------------------------------------------------------------------ export (phase 5)
@@ -330,7 +416,7 @@ class Engine:
             for q in sorted(by_track.get(t["track_id"], []), key=lambda q: (q["bar"], q["beat"])):
                 sec = f.time_at(q["bar"], q["beat"])
                 if sec is not None:
-                    cues.append(ExportCue(sec, q["color"], q["comment"]))
+                    cues.append(ExportCue(sec + q.get("offset_sec",0), q["color"], q["comment"]))
             tracks.append(ExportTrack(id=f.id, title=t["info"].get("title") or f.title, artist=t["info"].get("artist") or f.artist,
                                       bpm=f.bpm, key=f.key, length_sec=f.length, location=c.FolderPath,
                                       first_beat_sec=float(f.times[0]), cues=cues))

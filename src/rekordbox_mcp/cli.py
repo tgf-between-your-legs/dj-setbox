@@ -54,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--limit", type=int, default=10)
     s = sub.add_parser("audition", help="stage pairs to audition"); s.add_argument("plan_id", type=int)
     s.add_argument("--limit", type=int, default=10); s.add_argument("--write", action="store_true")
-    s = sub.add_parser("collect", help="read green/red rating hot cues"); s.add_argument("plan_id", type=int)
+    s = sub.add_parser("collect", help="read explicitly tagged rating hot cues"); s.add_argument("plan_id", type=int)
     s = sub.add_parser("train", help="fit transition weights from ratings"); s.add_argument("--profile", default="kpop")
     s = sub.add_parser("tracklist", help="import a tracklist with start times"); s.add_argument("file")
     s.add_argument("--profile", default="kpop"); s.add_argument("--dj", default=""); s.add_argument("--llm", action="store_true")

@@ -15,12 +15,190 @@ _engine: Optional[Engine] = None
 
 
 def register(mcp, lib) -> None:
-    def eng() -> Engine:
+    def eng(live=True) -> Engine:
         global _engine
         if _engine is None:
             _engine = Engine(lib=lib)
-        lib.reopen()
+        if live:
+            lib.reopen()
         return _engine
+
+    from . import show, windows, profiles, audition
+
+    @mcp.tool
+    def set_window_preference(playlist_id: str, track_id: str, settings: Optional[dict] = None) -> dict:
+        """Replace festival preferences for one track in this show. Clear with null. Does not write rekordbox."""
+        e = eng(bool(settings))
+        if settings:
+            if track_id not in e.playlist_ids(playlist_id):
+                raise ValueError("Track missing from playlist")
+            result = windows.rank(
+                e.features(track_id),
+                profiles.load("kpop_festival"),
+                settings,
+                e.hand_pads(track_id),
+                e.store.grid_fixes().get(track_id, 0),
+            )
+            if not result["windows"]:
+                raise ValueError("No complete play fits these preferences")
+        e.store.set_preference(playlist_id, track_id, settings)
+        return {"track_id": track_id, "playlist_id": playlist_id, "settings": settings}
+
+    @mcp.tool
+    def list_snapshots(playlist_id: Optional[str] = None) -> list[dict]:
+        """Find local audits offline, newest first."""
+        return eng(False).store.q(
+            "SELECT snapshot_id,playlist_id,taken_at FROM set_snapshot "
+            "WHERE ? IS NULL OR playlist_id=? ORDER BY snapshot_id DESC",
+            (playlist_id, playlist_id),
+        )
+
+    @mcp.tool
+    def rank_all_drops(track_id: str) -> list[dict]:
+        """Rank detected impacts by sustain and change. Withdrawals and other changes are marked separately."""
+        return public(windows.drops(eng().features(track_id)))
+
+    @mcp.tool
+    def find_signature_moments(track_id: str) -> list[dict]:
+        """Find possible riffs, vocal hooks, dance breaks, chants and existing pads. Verify by ear."""
+        e = eng()
+        return public(windows.signatures(e.features(track_id), e.hand_pads(track_id)))
+
+    @mcp.tool
+    def rank_play_windows(
+        track_id: str, settings: Optional[dict] = None, limit: int = 6, playlist_id: Optional[str] = None
+    ) -> dict:
+        """Rank festival windows with optional entry/recognition/landing/protected_end/exit, kind, role, favorite, use_pad, offsets in seconds. Use quarter-bar increments for individual beats."""
+        e = eng()
+        inp = e.inputs([track_id])
+        spec = {}
+        if track_id in inp.landings:
+            spec["landing"] = inp.landings[track_id]
+        if track_id in inp.exit_pins:
+            spec["exit"] = inp.exit_pins[track_id]
+        spec["kind"] = windows.kind_from_genre(e.lib.track_summary(e.lib.content(track_id)).get("genre"))
+        spec.update(e.store.preferences(playlist_id).get(track_id, {}))
+        r = windows.rank(
+            e.features(track_id),
+            profiles.load("kpop_festival"),
+            spec | (settings or {}),
+            e.hand_pads(track_id),
+            inp.grid_fix.get(track_id, 0),
+        )
+        r["windows"] = r["windows"][: max(1, limit)]
+        return public(r)
+
+    @mcp.tool
+    def validate_transition(
+        a_id: str,
+        b_id: str,
+        a_entry: float,
+        a_land: float,
+        a_exit: float,
+        b_entry: float,
+        b_land: float,
+        family: str = "cut",
+        technique: Optional[str] = None,
+        protected_end: Optional[float] = None,
+        profile: str = "kpop_festival",
+        offsets: Optional[dict] = None,
+    ) -> dict:
+        """Check exact supplied grid bars and optional fine offsets. A cut may give B a solo build. No replanning."""
+        e = eng()
+        return public(
+            show.validate(
+                e.features(a_id),
+                e.features(b_id),
+                a_entry,
+                a_land,
+                a_exit,
+                b_entry,
+                b_land,
+                family,
+                technique,
+                protected_end,
+                profile,
+                offsets,
+            )
+        )
+
+    @mcp.tool
+    def suggest_creative_transitions(
+        a_id: str, b_id: str, words_a: str = "", words_b: str = "", callback: Optional[str] = None
+    ) -> list[dict]:
+        """Propose and score swaps, fake-outs, builds, melodic handoffs, callbacks and matching title or supplied hook words."""
+        e = eng()
+        return public(show.ideas(e.features(a_id), e.features(b_id), words_a, words_b, callback))
+
+    def page(report, offset, limit):
+        """Slice a response only after comparing full shows. Never truncate stored data."""
+        if offset < 0 or limit < 1:
+            raise ValueError("Use nonnegative offset and positive limit")
+        for name in ("tracks", "changes", "ab_queue"):
+            if name in report:
+                report[name + "_total"] = len(report[name])
+                report[name] = report[name][offset : offset + limit]
+        if "cues" in report:
+            ids = {t["track_id"] for t in report["tracks"]}
+            report["cues"] = [q for q in report["cues"] if q["track_id"] in ids]
+        for key in ("proposed", "since_baseline"):
+            if key in report:
+                page(report[key], offset, limit)
+        return report
+
+    @mcp.tool
+    def audit_set(
+        playlist_id: Optional[str] = None,
+        snapshot_id: Optional[int] = None,
+        plan_id: Optional[int] = None,
+        baseline_id: Optional[int] = None,
+        offset: int = 0,
+        limit: int = 10,
+    ) -> dict:
+        """Audit actual labeled playlist cues into a new engine snapshot, or reopen snapshot_id offline. Compare to a proposed plan or earlier snapshot (baseline_id)."""
+        if (playlist_id is None) == (snapshot_id is None):
+            raise ValueError("Specify one playlist_id or snapshot_id")
+        e = eng(snapshot_id is None)
+        data = show.audit(e, playlist_id) if snapshot_id is None else show.snapshot(e.store, snapshot_id)
+        if plan_id is not None:
+            data["proposed"] = show.compare(data, e.store.plan(plan_id))
+        if baseline_id is not None:
+            data["since_baseline"] = show.compare(show.snapshot(e.store, baseline_id), data)
+        return public(page(data, offset, limit))
+
+    @mcp.tool
+    def compare_sets(
+        before_id: int,
+        after_id: int,
+        before_snapshot: bool = False,
+        after_snapshot: bool = False,
+        seed: int = 7,
+        offset: int = 0,
+        limit: int = 10,
+    ) -> dict:
+        """Compare two saved plans offline. Set the snapshot flags to compare audits instead. Includes changed cues, missed payoffs and shuffled A/B queue."""
+        store = eng(False).store
+        report = show.compare(
+            show.snapshot(store, before_id) if before_snapshot else store.plan(before_id),
+            show.snapshot(store, after_id) if after_snapshot else store.plan(after_id),
+            seed,
+        )
+        return public(page(report, offset, limit))
+
+    @mcp.tool
+    def build_show_blocks(plan_id: int, budgets: Optional[list[dict]] = None) -> dict:
+        """Group a saved plan into timed sections with roles and alternate exits. budgets is a list of {name, minutes}."""
+        return public(show.blocks(eng(False).store.plan(plan_id), budgets))
+
+    @mcp.tool
+    def rate_transition(plan_id: int, pos: int, transition_key: str, works: bool, note: Optional[str] = None) -> dict:
+        """Record an explicit verdict using pos and transition_key from audition_queue."""
+        return audition.rate(eng(), plan_id, pos, works, transition_key, note)
+
+    @mcp.tool
+    def get_plan(plan_id: int, offset: int = 0, limit: int = 10) -> dict:
+        """Read a saved plan, cues, window evidence and constraints offline."""
+        return public(page(eng(False).store.plan(plan_id), offset, limit))
 
     # ---------------------------------------------------------------- phase 1: track memory + safe planner
     @mcp.tool
@@ -74,23 +252,23 @@ def register(mcp, lib) -> None:
     @mcp.tool
     def plan_set(playlist_id: str, profile: str = "kpop", opener: Optional[str] = None, closer: Optional[str] = None,
                  pins: Optional[dict] = None, name: Optional[str] = None) -> dict[str, Any]:
-        """Plan every landing, exit, technique and cue for a playlist in its current order, using stored landings/pins. Saves the plan and returns plan_id, summary, transitions. Read-only for rekordbox."""
+        """Plan every landing, exit, technique and cue for a playlist in its current order, using stored landings/pins. For kpop_festival pass pins.windows keyed by track ID. Saves the plan and returns plan_id, summary, transitions. Read-only for rekordbox."""
         p = eng().plan_set(playlist_id=playlist_id, profile=profile, opener=opener, closer=closer, pins=pins, name=name)
         return public({"plan_id": p["plan_id"], "summary": p["summary"], "warnings": p["warnings"],
-                       "transitions": [{k: r[k] for k in ("a", "b", "family", "technique", "out_done", "b_land", "note")}
+                       "transitions": [{k: r[k] for k in ("a", "b", "family", "technique", "out_done", "b_in", "b_land", "note")}
                                        for r in p["transitions"]]})
 
     @mcp.tool
     def list_plans(playlist_id: Optional[str] = None) -> list[dict]:
         """Saved plans, newest first."""
-        return eng().store.plans(playlist_id)
+        return eng(False).store.plans(playlist_id)
 
     @mcp.tool
     def diff_plan(plan_id: int) -> dict[str, Any]:
         """What apply_plan would change: cues to add, engine-owned cues to delete, matching cues to adopt, and the foreign (hand-set) cues it will leave alone."""
         d = eng().diff_plan(plan_id)
         return {"counts": d["counts"], "add": d["add"][:40], "delete": d["delete"][:40], "foreign": d["foreign"][:40],
-                "uncoloured_foreign": d["uncoloured_foreign"]}
+                "protected": d["protected"], "uncoloured_foreign": d["uncoloured_foreign"]}
 
     @mcp.tool
     def apply_plan(plan_id: int, dry_run: bool = True) -> dict[str, Any]:
@@ -123,9 +301,9 @@ def register(mcp, lib) -> None:
 
     # ---------------------------------------------------------------- phase 2: audition
     @mcp.tool
-    def audition_queue(plan_id: int, limit: Optional[int] = None) -> dict[str, Any]:
+    def audition_queue(plan_id: int, limit: Optional[int] = None, include_rated: bool=False) -> dict[str, Any]:
         """Untested transitions of a plan, riskiest first (QA flags + tempo gap)."""
-        return eng().audition_queue(plan_id, limit)
+        return audition.audition_queue(eng(),plan_id,limit,include_rated)
 
     @mcp.tool
     def stage_audition(plan_id: int, pairs: Optional[list] = None, limit: int = 10, playlist_name: str = "Audition",
@@ -135,7 +313,7 @@ def register(mcp, lib) -> None:
 
     @mcp.tool
     def collect_ratings(plan_id: int) -> dict[str, Any]:
-        """Read your verdicts from rekordbox: a GREEN hot cue near A's OUT DONE = works, RED = doesn't. Stores them as ratings."""
+        """Read only hot cues labeled RBMCP <transition_key> YES or NO within four bars of OUT DONE. Colors alone never vote."""
         return eng().collect_ratings(plan_id)
 
     @mcp.tool
@@ -148,7 +326,7 @@ def register(mcp, lib) -> None:
     def optimize_set(playlist_id: str, constraints: Optional[dict] = None, profile: Optional[str] = None,
                      keep_order: bool = False, free_landings: bool = False, iters: Optional[int] = None,
                      name: Optional[str] = None) -> dict[str, Any]:
-        """Optimise a crate into a set: order (simulated annealing with pins and an energy curve) then every landing/exit (exact DP). constraints follows the parse_constraints schema (opener, closer, fixed, adjacent, exclude, include, size/minutes, energy_curve, bpm_curve, prefer). keep_order=True only optimises the points. Saves a plan."""
+        """Optimise a crate into a set: order (simulated annealing with pins and an energy curve) then every landing/exit (exact DP). constraints follows the parse_constraints schema (opener, closer, fixed, adjacent, exclude, include, size/minutes, energy_curve, bpm_curve, prefer, artist_cooldown, edm_spacing, locked_sequences, role_curve, windows). keep_order=True only optimises the points. Saves a plan."""
         p = eng().optimize_set(playlist_id=playlist_id, constraints=constraints, profile=profile, keep_order=keep_order,
                                free_landings=free_landings, iters=iters, name=name)
         return public({"plan_id": p.get("plan_id"), "summary": p["summary"], "optimizer": p["optimizer"],

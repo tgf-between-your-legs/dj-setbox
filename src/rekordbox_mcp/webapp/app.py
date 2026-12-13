@@ -74,7 +74,7 @@ def _plan_view(pid: int) -> dict:
     e = engine()
     plan = e.store.plan(pid)
     trans = _transitions(e, plan)
-    rated = {(r["a_id"], r["b_id"]): bool(r["verdict"]) for r in e.store.ratings()}
+    rated = {r["transition_key"]: bool(r["verdict"]) for r in e.store.ratings()}
     for t in plan["tracks"]:
         t["info"].pop("out", None)
     return public({**{k: plan[k] for k in ("plan_id", "playlist_id", "name", "profile", "status", "created_at",
@@ -83,7 +83,7 @@ def _plan_view(pid: int) -> dict:
                                                           "technique", "overlap", "out_start", "out_done", "b_in",
                                                           "b_land", "risk")},
                                     "flags": [f["message"] for f in r["flags"]],
-                                    "rating": rated.get((r["a_id"], r["b_id"]))} for r in trans]})
+                                    "rating": rated.get(r["transition_key"])} for r in trans]})
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -197,12 +197,8 @@ def collect(pid: int) -> dict:
 def rate(req: RatingReq) -> dict:
     with _lock:
         e = engine()
-        feats = None
-        if req.plan_id:
-            from ..engine.audition import _transitions
-            feats = next((r["features"] for r in _transitions(e, e.store.plan(req.plan_id))
-                          if r["a_id"] == req.a and r["b_id"] == req.b), None)
-        e.store.add_rating(req.a, req.b, req.works, source="app", plan_id=req.plan_id, features=feats)
+        from ..engine import audition
+        audition.import_ratings(e, {"plan_id":req.plan_id,"ratings":[dict(a=req.a,b=req.b,works=req.works)]},source="app")
         return {"ok": True}
 
 

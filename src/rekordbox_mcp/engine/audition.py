@@ -1,17 +1,11 @@
-"""Phase 2: audition transitions on the rekordbox decks and collect verdicts. No audio files.
+"""Audition exact transitions. Performance pad colours never count as votes."""
 
-Flow:
-  audition_queue(plan)      riskiest untested transitions first
-  stage_audition(plan)      writes those tracks' plan cues (ledger-safe) and fills an
-                            "Audition" playlist A1, B1, A2, B2 ... with deck steps per pair
-  (you play each pair; drop a GREEN hot cue near A's OUT DONE if it works, RED if not)
-  collect_ratings(plan)     reads those hot cues back into the rating table
-  import_ratings(json)      same, from the run sheet's Works / Doesn't buttons
-"""
 from __future__ import annotations
 
 import datetime as _dt
 import json
+import hashlib
+from .windows import edit_id
 from typing import Optional
 
 from . import apply as _apply
@@ -19,8 +13,6 @@ from . import profiles as _profiles
 from .qa import flags_for, risk, transition_features
 from .techniques import deck_steps
 
-GOOD = {"green", "lime", "seagreen", "teal"}
-BAD = {"red", "orange", "pink", "magenta"}
 NEAR_BARS = 4
 
 
@@ -29,37 +21,115 @@ def _transitions(engine, plan: dict) -> list[dict]:
     prof = _profiles.load(plan["profile"])
     tr = plan["tracks"]
     fs = {t["track_id"]: engine.features(t["track_id"]) for t in tr}
+    fingerprints = {k: edit_id(v) for k, v in fs.items()}
+    cues = {}
+    for q in plan["cues"]:
+        cues.setdefault(q["track_id"], []).append((q["role"], q["bar"], q["beat"], q.get("offset_sec", 0)))
     out = []
     for t, u in zip(tr, tr[1:]):
         fa, fb = fs[t["track_id"]], fs[u["track_id"]]
         ov = t["overlap"] or 0
-        feats = transition_features(fa, fb, t["land"], u["land"], t["e"], t["family"], ov, t["technique"], prof, t["s"])
+        feats = transition_features(
+            fa, fb, t["land"], u["land"], t["e"], t["family"], ov, t["technique"], prof, t["s"]
+        )
         fl = flags_for(feats, fa, fb, u["land"], prof, grids=False)
+        for track, f in ((t, fa), (u, fb)):
+            w = track["info"].get("window")
+            if not w:
+                continue
+            if w["evidence"]["edit_id"] != fingerprints[f.id]:
+                fl.append(
+                    dict(
+                        code="edit_changed",
+                        weight=5.0,
+                        message=f"{f.title}: edit or analysis changed. Replan before applying.",
+                    )
+                )
+            for flag in w["flags"]:
+                fl.append(dict(code=flag, weight=2.0, message=f"{f.title}: {flag.replace('_', ' ')}"))
         o = ov or 8
-        out.append(dict(pos=t["pos"], a_id=t["track_id"], b_id=u["track_id"], a_title=fa.title, b_title=fb.title,
-                        family=t["family"], technique=t["technique"], overlap=ov,
-                        out_start=t["e"] - o if t["family"] == "blend" else t["e"] - 8, out_done=t["e"],
-                        b_in=u["s"] if t["family"] == "blend" else u["land"], b_land=u["land"],
-                        bpm_a=fa.bpm, bpm_b=fb.bpm, features=feats, flags=fl, risk=risk(fl, feats)))
+        identity = [
+            fingerprints[fa.id],
+            fingerprints[fb.id],
+            t["s"],
+            t["land"],
+            t["e"],
+            u["s"],
+            u["land"],
+            t["family"],
+            t["technique"],
+            ov,
+            cues.get(fa.id),
+            cues.get(fb.id),
+        ]
+        key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:16]
+        out.append(
+            dict(
+                transition_key=key,
+                pos=t["pos"],
+                a_id=t["track_id"],
+                b_id=u["track_id"],
+                a_title=fa.title,
+                b_title=fb.title,
+                family=t["family"],
+                technique=t["technique"],
+                overlap=ov,
+                out_start=(t["info"].get("out") or {}).get("out_start", t["e"] - o),
+                out_done=t["e"],
+                b_in=u["s"],
+                b_land=u["land"],
+                bpm_a=fa.bpm,
+                bpm_b=fb.bpm,
+                features=feats,
+                flags=fl,
+                risk=risk(fl, feats),
+            )
+        )
     return out
 
 
 def audition_queue(engine, plan_id: int, limit: Optional[int] = None, include_rated: bool = False) -> dict:
     plan = engine.store.plan(plan_id)
-    rated = {(r["a_id"], r["b_id"]) for r in engine.store.ratings()}
+    rated = {r["transition_key"] for r in engine.store.ratings() if r["transition_key"]}
     rows = _transitions(engine, plan)
+    done = sum(r["transition_key"] in rated for r in rows)
     if not include_rated:
-        rows = [r for r in rows if (r["a_id"], r["b_id"]) not in rated]
+        rows = [r for r in rows if r["transition_key"] not in rated]
     rows.sort(key=lambda r: (-r["risk"], r["pos"]))
     if limit:
         rows = rows[:limit]
-    return {"plan_id": plan_id, "already_rated": len(rated),
-            "queue": [{k: r[k] for k in ("pos", "a_id", "b_id", "a_title", "b_title", "family", "technique", "risk")}
-                      | {"flags": [f["message"] for f in r["flags"]]} for r in rows]}
+    return {
+        "plan_id": plan_id,
+        "already_rated": done,
+        "queue": [
+            {
+                k: r[k]
+                for k in (
+                    "pos",
+                    "transition_key",
+                    "a_id",
+                    "b_id",
+                    "a_title",
+                    "b_title",
+                    "family",
+                    "technique",
+                    "risk",
+                )
+            }
+            | {"flags": [f["message"] for f in r["flags"]]}
+            for r in rows
+        ],
+    }
 
 
-def stage_audition(engine, plan_id: int, pairs: Optional[list] = None, limit: int = 10,
-                   playlist_name: str = "Audition", dry_run: bool = True) -> dict:
+def stage_audition(
+    engine,
+    plan_id: int,
+    pairs: Optional[list] = None,
+    limit: int = 10,
+    playlist_name: str = "Audition",
+    dry_run: bool = True,
+) -> dict:
     """Write the cues for the pairs to test and fill the audition playlist (rekordbox must be closed)."""
     plan = engine.store.plan(plan_id)
     rows = _transitions(engine, plan)
@@ -68,78 +138,140 @@ def stage_audition(engine, plan_id: int, pairs: Optional[list] = None, limit: in
     if pairs:
         chosen = []
         for p in pairs:
-            r = by_pos.get(int(p)) if isinstance(p, (int, str)) and str(p).isdigit() else by_pair.get((str(p[0]), str(p[1])))
+            r = (
+                by_pos.get(int(p))
+                if isinstance(p, (int, str)) and str(p).isdigit()
+                else by_pair.get((str(p[0]), str(p[1])))
+            )
             if r is None:
                 raise ValueError(f"{p!r} is not a transition in plan {plan_id}")
             chosen.append(r)
     else:
         q = audition_queue(engine, plan_id, limit=limit)["queue"]
         chosen = [by_pair[(x["a_id"], x["b_id"])] for x in q]
+    if not chosen:
+        return {"dry_run": dry_run, "pairs": 0, "deck_steps": [], "note": "Nothing to audition"}
     tracks = [t for r in chosen for t in (r["a_id"], r["b_id"])]
-    steps = [{"pos": r["pos"], "a": r["a_title"], "b": r["b_title"], "technique": r["technique"], "risk": r["risk"],
-              "flags": [f["message"] for f in r["flags"]],
-              "steps": deck_steps(r["technique"], r["family"], r["overlap"] or 8, r["a_title"], r["b_title"],
-                                  r["out_start"], r["out_done"], r["b_in"], r["b_land"], r["bpm_a"], r["bpm_b"])}
-             for r in chosen]
+    steps = [
+        {
+            "pos": r["pos"],
+            "transition_key": r["transition_key"],
+            "a": r["a_title"],
+            "b": r["b_title"],
+            "technique": r["technique"],
+            "risk": r["risk"],
+            "flags": [f["message"] for f in r["flags"]],
+            "steps": deck_steps(
+                r["technique"],
+                r["family"],
+                r["overlap"] or 8,
+                r["a_title"],
+                r["b_title"],
+                r["out_start"],
+                r["out_done"],
+                r["b_in"],
+                r["b_land"],
+                r["bpm_a"],
+                r["bpm_b"],
+            ),
+        }
+        for r in chosen
+    ]
     cue_diff = _apply.diff_plan(engine.lib, engine.store, plan_id, track_ids=sorted(set(tracks)))
     if dry_run:
-        return {"dry_run": True, "pairs": len(chosen), "playlist": playlist_name,
-                "cue_changes": cue_diff["counts"], "deck_steps": steps}
+        return {
+            "dry_run": True,
+            "pairs": len(chosen),
+            "playlist": playlist_name,
+            "cue_changes": cue_diff["counts"],
+            "deck_steps": steps,
+        }
     cues = _apply.apply_plan(engine.lib, engine.store, plan_id, dry_run=False, track_ids=sorted(set(tracks)))
     pl = engine.lib.replace_playlist(playlist_name, tracks, label=f"audition-plan{plan_id}")
     with engine.store.tx() as c:
-        c.execute("INSERT INTO audition (plan_id, playlist_id, pairs, staged_at) VALUES (?,?,?,?)",
-                  (plan_id, pl["playlist_id"], json.dumps([[r["a_id"], r["b_id"]] for r in chosen]),
-                   _dt.datetime.now().isoformat(timespec="seconds")))
+        c.execute(
+            "INSERT INTO audition (plan_id, playlist_id, pairs, staged_at) VALUES (?,?,?,?)",
+            (
+                plan_id,
+                pl["playlist_id"],
+                json.dumps([[r["a_id"], r["b_id"]] for r in chosen]),
+                _dt.datetime.now().isoformat(timespec="seconds"),
+            ),
+        )
     return {"dry_run": False, "pairs": len(chosen), "playlist": pl, "cues": cues, "deck_steps": steps}
 
 
+def record(engine, plan_id, row, works, source, note=None):
+    if type(works) is not bool:
+        raise ValueError("works must be true or false")
+    engine.store.add_rating(
+        row["a_id"],
+        row["b_id"],
+        works,
+        source,
+        plan_id=plan_id,
+        features=row["features"],
+        transition_key=row["transition_key"],
+        note=note,
+    )
+
+
+def rate(engine, plan_id, pos, works, key, note=None):
+    rows = _transitions(engine, engine.store.plan(plan_id))
+    if not 1 <= pos <= len(rows) or rows[pos - 1]["transition_key"] != key:
+        raise ValueError("Transition changed or missing. Refresh audition_queue.")
+    record(engine, plan_id, rows[pos - 1], works, "manual", note)
+    return {"rated": pos, "works": works}
+
+
 def collect_ratings(engine, plan_id: int) -> dict:
-    """Read GREEN / RED hot cues placed near each A's OUT DONE into the rating table."""
+    """Only a hot cue explicitly labelled RBMCP <transition_key> YES or NO is a rating."""
     plan = engine.store.plan(plan_id)
-    ledger = {r["cue_id"] for r in engine.store.ledger(live_only=False)}
-    rows = _transitions(engine, plan)
     found, conflicts = [], []
-    for r in rows:
+    for r in _transitions(engine, plan):
+        t = plan["tracks"][r["pos"] - 1]
         f = engine.features(r["a_id"])
-        done_t = f.time_at(min(r["out_done"], f.n_bars)) or 0.0
-        win = NEAR_BARS * f.bar_sec
-        c = engine.lib.content(r["a_id"])
+        done = t["info"].get("window", {}).get("seconds", {}).get("exit")
+        if done is None:
+            done = f.time_at(min(round(r["out_done"]), f.n_bars))
         verdicts = set()
-        for q in engine.lib.cues(c):
-            if q["type"] != "hot" or str(q["cue_id"]) in ledger:
-                continue
-            if abs(q["position_sec"] - done_t) > win:
-                continue
-            col = (q["color"] or "").lower()
-            if col in GOOD:
-                verdicts.add(True)
-            elif col in BAD:
-                verdicts.add(False)
+        labels = {f"rbmcp {r['transition_key']} yes": True, f"rbmcp {r['transition_key']} no": False}
+        for q in engine.lib.cues(engine.lib.content(r["a_id"])):
+            label = (q.get("comment") or "").strip().lower()
+            if (
+                q["type"] == "hot"
+                and label in labels
+                and done is not None
+                and abs(q["position_sec"] - done) <= NEAR_BARS * f.bar_sec
+            ):
+                verdicts.add(labels[label])
         if len(verdicts) == 1:
             works = verdicts.pop()
-            engine.store.add_rating(r["a_id"], r["b_id"], works, source="rekordbox", plan_id=plan_id,
-                                    features=r["features"])
-            found.append({"pos": r["pos"], "a": r["a_title"], "b": r["b_title"], "works": works})
-        elif len(verdicts) == 2:
-            conflicts.append({"pos": r["pos"], "a": r["a_title"], "b": r["b_title"]})
-    return {"plan_id": plan_id, "rated": found, "conflicts": conflicts,
-            "note": "Rating cues are hot cues you set; the engine never deletes them."}
+            record(engine, plan_id, r, works, "rekordbox")
+            found.append(dict(pos=r["pos"], a=r["a_title"], b=r["b_title"], works=works))
+        elif verdicts:
+            conflicts.append(dict(pos=r["pos"], a=r["a_title"], b=r["b_title"]))
+    return dict(plan_id=plan_id, rated=found, conflicts=conflicts)
 
 
-def import_ratings(engine, payload: str | dict) -> dict:
-    """Ratings copied from the run sheet: {plan_id, ratings: [{a, b, works}]}."""
+def import_ratings(engine, payload: str | dict, source="sheet") -> dict:
+    """Validate the entire batch against a saved plan before accepting any verdict."""
     d = json.loads(payload) if isinstance(payload, str) else payload
-    pid = d.get("plan_id") or None
-    feats = {}
-    if pid:
-        try:
-            feats = {(r["a_id"], r["b_id"]): r["features"] for r in _transitions(engine, engine.store.plan(int(pid)))}
-        except ValueError:
-            pid = None
-    n = 0
-    for r in d.get("ratings") or []:
-        engine.store.add_rating(str(r["a"]), str(r["b"]), bool(r["works"]), source="sheet", plan_id=pid,
-                                features=feats.get((str(r["a"]), str(r["b"]))))
-        n += 1
-    return {"imported": n, "plan_id": pid}
+    if not d.get("plan_id"):
+        raise ValueError("Ratings require a saved plan_id")
+    pid = int(d["plan_id"])
+    rows = _transitions(engine, engine.store.plan(pid))
+    batch = []
+    for item in d.get("ratings", []):
+        matches = [
+            r
+            for r in rows
+            if (r["a_id"], r["b_id"]) == (str(item["a"]), str(item["b"]))
+            and item.get("transition_key", r["transition_key"]) == r["transition_key"]
+        ]
+        if len(matches) != 1 or type(item.get("works")) is not bool:
+            raise ValueError("Expected a unique transition in this plan and a boolean verdict")
+        batch.append((matches[0], item))
+    for r, item in batch:
+        record(engine, pid, r, item["works"], source, item.get("note"))
+    return dict(imported=len(batch), plan_id=pid)

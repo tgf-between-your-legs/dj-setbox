@@ -72,5 +72,13 @@ def validate(p: dict) -> None:
         raise ValueError(f"profile {p.get('name')}: unknown techniques {bad}")
     if not (p["play"]["min_sec"] < p["play"]["target_sec"] < p["play"]["max_sec"]):
         raise ValueError("play: need min_sec < target_sec < max_sec")
+    if "festival" in p:
+        festival=p["festival"]
+        required={"short_warning_sec","favorite_sec","artist_cooldown","edm_spacing","min_prep_sec","build_bars"}
+        if required-festival.keys():
+            raise ValueError(f"Missing festival settings: {sorted(required-festival.keys())}")
+        low,high=festival["edm_spacing"]
+        if low<0 or low>high or festival["artist_cooldown"]<0:
+            raise ValueError("Invalid festival spacing or artist cooldown")
     if p["blend"]["overlap_short"] > p["blend"]["overlap_long"]:
         raise ValueError("blend: overlap_short must be <= overlap_long")
